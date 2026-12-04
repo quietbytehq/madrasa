@@ -9,8 +9,12 @@
 //!
 //! - A key reused with a different request (method, path or body) is refused (422).
 //! - A key whose request is still running is answered `409 idempotency_in_progress`; the
-//!   client tries again later. One left running for more than ten minutes (the server stopped
-//!   in the middle) is answered `409 idempotency_unknown`, for a person to check.
+//!   client tries again later. One left running by a server that has since stopped (it was
+//!   started before this server was), or for more than ten minutes, is answered
+//!   `409 idempotency_unknown`, for a person to check. The restarted server says so at once:
+//!   a client holds its whole queue behind a change that is "in progress", and nothing can
+//!   be in progress in a server that no longer runs (the long-run test of December 2026 had
+//!   51 changes waiting behind one).
 //! - A request that failed on the server's side (5xx) is forgotten, so it can be tried again.
 //! - Keys are kept for 30 days.
 
@@ -219,11 +223,13 @@ async fn claim(
     }
     let kept = sqlx::query_as::<_, Kept>(
         "SELECT user_id, request_hash, state, status, response, response_type,
-                (state = 'running' AND updated_at < now() - make_interval(mins => $2)) AS stale
+                (state = 'running'
+                   AND (updated_at < now() - make_interval(mins => $2) OR updated_at < $3)) AS stale
            FROM idempotency_keys WHERE id = $1",
     )
     .bind(key)
     .bind(STALE_MINUTES as i32)
+    .bind(state.started)
     .fetch_one(&state.pool)
     .await
     .map_err(|_| ApiError::internal())?;

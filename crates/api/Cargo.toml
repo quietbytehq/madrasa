@@ -19,6 +19,7 @@ path = "src/bin/server.rs"
 [dependencies]
 madrasa-core = { workspace = true }
 madrasa-db = { workspace = true }
+madrasa-runtime = { workspace = true }
 madrasa-demo-data = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
@@ -54,6 +55,11 @@ axum-server = { version = "0.7", default-features = false, features = ["tls-rust
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+# Already in the tree through axum and reqwest; named here for two things in lan.rs: the
+# timer that gives the TLS listener its keep-alive, and telling from a failed request's error
+# whether the request ever left this PC.
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 sha2 = "0.10"
 http-body-util = "0.1"
 bytes = "1"

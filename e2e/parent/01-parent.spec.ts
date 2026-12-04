@@ -71,7 +71,11 @@ test.describe("parent app on a phone (390×844)", () => {
     await expect(page.getByTestId("month")).not.toHaveText(month);
 
     await nav.getByText("Results", { exact: true }).click();
-    await expect(page.getByTestId("assessment-0")).toContainText(/Mathematics\s*[\d.]+ \/ \d+/);
+    // The demo school marks a pupil absent from a paper now and then: the row then reads
+    // "Absent" where the marks would be. The total always has marks.
+    const results = page.getByTestId("assessment-0");
+    await expect(results).toContainText(/Mathematics\s*(?:[\d.]+ \/ \d+|Absent)/);
+    await expect(results).toContainText(/Total\s*[\d.]+ \/ \d+/);
     await expect(page.getByTestId("position-0")).toHaveText(/Position \d+ of \d+ in the class/);
 
     await nav.getByText("Fees", { exact: true }).click();

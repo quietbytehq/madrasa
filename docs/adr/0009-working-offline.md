@@ -47,5 +47,7 @@ The owner's goal: no school ever loses work because the network or the server dr
   sends old changes to the wrong one.
 - Sign-in cannot happen offline; a session that expired while away waits for the same person.
 - Lists do not show queued additions until they are sent; the badge counts them.
-- A server crash in the instant between saving a change and keeping its answer leaves the key
-  "unknown" after ten minutes; the user is told to check before entering it again.
+- A server that stops in the middle of a change (a crash, a power cut) leaves its key
+  "unknown"; the user is told to check before entering it again. The restarted server says
+  so at the first attempt (since December 2026: before, it answered "still being saved" for
+  ten minutes, and the client's whole queue waited behind that one change).

@@ -41,6 +41,23 @@ const DISCOVER_REQUEST: &[u8] = b"MADRASA_DISCOVER v1";
 /// Request bodies larger than this are refused by the proxy (imports are capped at 30 MB).
 const MAX_BODY: usize = 48 * 1024 * 1024;
 
+/// The school server closes a connection on which nothing has been asked for this long
+/// (ADR 0013). Until v0.6.1 it never did: a client PC that lost power or its network cable
+/// left its connections open on the server for good. Longer than any Madrasa client keeps
+/// an unused connection (90 s up to v0.6.1, [`POOL_IDLE`] since), so the server never
+/// closes one a client is about to use.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(120);
+
+/// A client PC stops reusing a connection to the school server that it has not used for
+/// this long, and opens a new one instead (ADR 0013). Well below [`KEEP_ALIVE`]: the
+/// client always lets go first, so a request is never written into a connection the server
+/// is closing at that moment. It also bounds how long a connection that died unseen (the
+/// server PC lost power, a cable was pulled) can still be picked up.
+pub const POOL_IDLE: Duration = Duration::from_secs(20);
+
+// The client lets go of a connection long before the server does.
+const _: () = assert!(POOL_IDLE.as_secs() * 2 <= KEEP_ALIVE.as_secs());
+
 /// Install the `ring` crypto provider once (sqlx uses ring too). Safe to call repeatedly.
 pub fn init() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -154,6 +171,17 @@ pub async fn serve_tls(
     identity: &Identity,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<(SocketAddr, impl Future<Output = std::io::Result<()>>)> {
+    serve_router_tls(addr, router(state), identity, shutdown, KEEP_ALIVE).await
+}
+
+/// [`serve_tls`] for any router and keep-alive (the tests use short ones).
+pub async fn serve_router_tls(
+    addr: SocketAddr,
+    app: Router,
+    identity: &Identity,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    keep_alive: Duration,
+) -> anyhow::Result<(SocketAddr, impl Future<Output = std::io::Result<()>>)> {
     init();
     let config = axum_server::tls_rustls::RustlsConfig::from_der(
         vec![identity.cert_der.clone()],
@@ -161,9 +189,16 @@ pub async fn serve_tls(
     )
     .await?;
     let handle = axum_server::Handle::new();
-    let server = axum_server::bind_rustls(addr, config)
-        .handle(handle.clone())
-        .serve(router(state).into_make_service_with_connect_info::<SocketAddr>());
+    let mut server = axum_server::bind_rustls(addr, config).handle(handle.clone());
+    // The keep-alive: how long a connection may wait for its next request (and how long a
+    // request's first lines may take to arrive). Without a timer the HTTP library keeps no
+    // such time and an idle connection stays open for ever.
+    server
+        .http_builder()
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(keep_alive);
+    let server = server.serve(app.into_make_service_with_connect_info::<SocketAddr>());
     let server = tokio::spawn(server);
     let local = handle
         .listening()
@@ -245,10 +280,40 @@ impl ServerCertVerifier for PinnedVerifier {
     }
 }
 
+/// How patient a client PC is with the school server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientTiming {
+    /// To make a connection. On a school network one is made in milliseconds; three seconds
+    /// is ample, and a change made in the moment the server drops is queued that much sooner.
+    pub connect: Duration,
+    /// For the whole answer to one request.
+    pub answer: Duration,
+    /// How long an unused connection is kept for the next request ([`POOL_IDLE`]).
+    pub pool_idle: Duration,
+}
+
+impl Default for ClientTiming {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(3),
+            answer: Duration::from_secs(120),
+            pool_idle: POOL_IDLE,
+        }
+    }
+}
+
 /// An HTTPS client that only talks to the server with this fingerprint (`None`: any server,
 /// recording what it saw, for the first-connect probe).
 pub fn pinned_client(
     expected: Option<&str>,
+) -> anyhow::Result<(reqwest::Client, Arc<PinnedVerifier>)> {
+    pinned_client_with(expected, ClientTiming::default())
+}
+
+/// [`pinned_client`] with its own timing (the tests use short ones).
+pub fn pinned_client_with(
+    expected: Option<&str>,
+    timing: ClientTiming,
 ) -> anyhow::Result<(reqwest::Client, Arc<PinnedVerifier>)> {
     init();
     let verifier = PinnedVerifier::new(expected);
@@ -258,10 +323,9 @@ pub fn pinned_client(
         .with_no_client_auth();
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
-        // On a school network a connection is made in milliseconds; three seconds is ample,
-        // and a change made in the moment the server drops is queued that much sooner.
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(timing.connect)
+        .timeout(timing.answer)
+        .pool_idle_timeout(timing.pool_idle)
         .build()?;
     Ok((client, verifier))
 }
@@ -346,7 +410,27 @@ pub async fn serve_proxy(
     outbox_dir: Option<&Path>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<(SocketAddr, impl Future<Output = std::io::Result<()>>)> {
-    let (client, _) = pinned_client(Some(fingerprint))?;
+    serve_proxy_with(
+        bind,
+        upstream,
+        fingerprint,
+        outbox_dir,
+        shutdown,
+        ClientTiming::default(),
+    )
+    .await
+}
+
+/// [`serve_proxy`] with its own timing towards the server (the tests use short ones).
+pub async fn serve_proxy_with(
+    bind: SocketAddr,
+    upstream: &str,
+    fingerprint: &str,
+    outbox_dir: Option<&Path>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    timing: ClientTiming,
+) -> anyhow::Result<(SocketAddr, impl Future<Output = std::io::Result<()>>)> {
+    let (client, _) = pinned_client_with(Some(fingerprint), timing)?;
     let upstream = normalise_url(upstream)?;
     let outbox = match outbox_dir {
         Some(dir) => {
@@ -430,7 +514,55 @@ async fn forward(State(p): State<ProxyState>, req: Request<Body>) -> Response<Bo
     .await
 }
 
+/// Did this failed request never leave this PC? Then sending it again cannot do anything
+/// twice, whatever the request is.
+///
+/// These failures are certain to come before the request: no connection could be made, or
+/// not in time (the TLS handshake included), and a connection that turned out to be closed
+/// when the request was handed to it (the HTTP library gives such a request back unsent and
+/// calls it "canceled"). Anything later (a connection that broke while the request was
+/// being written or the answer awaited) is not: the server may have acted on it.
+fn never_sent(e: &reqwest::Error) -> bool {
+    if e.is_connect() {
+        return true;
+    }
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        if s.downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_canceled)
+        {
+            return true;
+        }
+        source = s.source();
+    }
+    false
+}
+
+/// An error with what lies behind it ("error sending request" alone says nothing): for the
+/// details of a refusal and for the log. Holds addresses, never a secret.
+fn with_causes(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        let cause = s.to_string();
+        if !text.contains(&cause) {
+            text.push_str(": ");
+            text.push_str(&cause);
+        }
+        source = s.source();
+    }
+    text
+}
+
 /// Send one request to the school server; `key` becomes its `Idempotency-Key`.
+///
+/// A request that failed before it left this PC is sent once more, at once: on a new
+/// connection it usually goes through, and since nothing was sent this is safe for every
+/// kind of request (ADR 0013). That includes a connection that took too long to make: a
+/// busy server can be slow to take one for a moment, and the second attempt finds it there.
+/// When the server really is gone this doubles one wait (three seconds become six) for the
+/// requests of that moment only: the heartbeat then knows, and changes go straight to the
+/// queue.
 async fn send_upstream(
     p: &ProxyState,
     method: &Method,
@@ -440,19 +572,37 @@ async fn send_upstream(
     key: Option<uuid::Uuid>,
 ) -> crate::outbox::Upstream {
     use crate::outbox::Upstream;
-    let mut rb = p
-        .client
-        .request(method.clone(), format!("{}{}", p.upstream, path))
-        .body(body);
-    for (name, value) in headers.iter() {
-        if !HOP_BY_HOP.contains(name) {
-            rb = rb.header(name.clone(), value.clone());
+    let request = || {
+        let mut rb = p
+            .client
+            .request(method.clone(), format!("{}{}", p.upstream, path))
+            .body(body.clone());
+        for (name, value) in headers.iter() {
+            if !HOP_BY_HOP.contains(name) {
+                rb = rb.header(name.clone(), value.clone());
+            }
         }
-    }
-    if let Some(key) = key {
-        rb = rb.header(crate::offline::idempotency::HEADER, key.to_string());
-    }
-    match rb.send().await {
+        if let Some(key) = key {
+            rb = rb.header(crate::offline::idempotency::HEADER, key.to_string());
+        }
+        rb
+    };
+    let sent = match request().send().await {
+        Err(first) if never_sent(&first) => {
+            let second = request().send().await;
+            if second.is_ok() {
+                // Rare and worth knowing about: the server was there, the first attempt
+                // still did not reach it.
+                tracing::info!(
+                    "a request to the school server went through at the second attempt; the first failed before it was sent: {}",
+                    with_causes(&first)
+                );
+            }
+            second
+        }
+        other => other,
+    };
+    match sent {
         Ok(resp) => {
             let status = resp.status();
             let mut out = HeaderMap::new();
@@ -467,11 +617,12 @@ async fn send_upstream(
                     headers: out,
                     body: b,
                 },
-                Err(e) => Upstream::Lost(e.to_string()),
+                Err(e) => Upstream::Lost(with_causes(&e)),
             }
         }
         Err(e) => {
-            if e.to_string().contains("pinned fingerprint") {
+            let why = with_causes(&e);
+            if why.contains("pinned fingerprint") {
                 return Upstream::Answered {
                     status: StatusCode::BAD_GATEWAY,
                     headers: HeaderMap::new(),
@@ -481,10 +632,14 @@ async fn send_upstream(
                     ),
                 };
             }
-            if e.is_connect() {
-                Upstream::NotSent(format!("The school server could not be reached: {e}"))
+            // The whole chain of causes goes into the refusal's details: the long-run test of
+            // December 2026 saw a server that was up refuse 16 of 1.8 million requests and
+            // "error sending request" was all it had to go on.
+            tracing::debug!("a request to the school server failed: {why}");
+            if never_sent(&e) {
+                Upstream::NotSent(format!("The school server could not be reached: {why}"))
             } else {
-                Upstream::Lost(format!("The school server stopped answering: {e}"))
+                Upstream::Lost(format!("The school server stopped answering: {why}"))
             }
         }
     }
@@ -642,5 +797,329 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].info, info);
         assert_eq!(found[0].url, "https://127.0.0.1:8471");
+    }
+}
+
+/// Connections between a client PC and the school server that go wrong (ADR 0013).
+///
+/// What stands between the two here is a *wire*: a plain forwarder of the (encrypted) bytes
+/// that the test can break the way a network breaks. The school server is a TLS listener
+/// with the real certificate handling and one route; the client is the real proxy.
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::watch;
+
+    /// Take one from a count unless it is at zero; whether one was taken.
+    fn take_one(count: &AtomicUsize) -> bool {
+        let mut seen = count.load(Ordering::SeqCst);
+        while seen > 0 {
+            match count.compare_exchange(seen, seen - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => seen = now,
+            }
+        }
+        false
+    }
+
+    /// What reqwest's own default was, and so what Madrasa's clients did until v0.6.1.
+    const OLD_POOL_IDLE: Duration = Duration::from_secs(90);
+
+    struct Wire {
+        addr: SocketAddr,
+        /// Connections a client made to the wire so far.
+        accepted: Arc<AtomicUsize>,
+        /// How many of the next connections are dropped the moment they are made.
+        drop_next: Arc<AtomicUsize>,
+        /// How many of the next connections are taken and then left hanging: nothing is
+        /// passed on, so the handshake with the server never finishes (a server too busy to
+        /// answer for a moment).
+        stall_next: Arc<AtomicUsize>,
+        dark: watch::Sender<u64>,
+    }
+
+    impl Wire {
+        /// Every connection made so far dies **unseen**: nothing is forwarded any more and
+        /// the client is not told (no close reaches it). What a client PC is left with when
+        /// the server PC loses power, a cable is pulled or a switch forgets the connection.
+        fn go_dark(&self) {
+            self.dark.send_modify(|n| *n += 1);
+        }
+        fn connections(&self) -> usize {
+            self.accepted.load(Ordering::SeqCst)
+        }
+    }
+
+    async fn wire(upstream: SocketAddr) -> Wire {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let drop_next = Arc::new(AtomicUsize::new(0));
+        let stall_next = Arc::new(AtomicUsize::new(0));
+        let (dark, _) = watch::channel(0u64);
+        let (count, dropping, darkness) = (accepted.clone(), drop_next.clone(), dark.clone());
+        let stalling = stall_next.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else {
+                    return;
+                };
+                count.fetch_add(1, Ordering::SeqCst);
+                if take_one(&dropping) {
+                    // Closed before a single byte: the client's connection attempt fails.
+                    drop(client);
+                    continue;
+                }
+                if take_one(&stalling) {
+                    tokio::spawn(async move {
+                        let _held = client;
+                        std::future::pending::<()>().await;
+                    });
+                    continue;
+                }
+                let mut went_dark = darkness.subscribe();
+                tokio::spawn(async move {
+                    let Ok(mut server) = TcpStream::connect(upstream).await else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        _ = went_dark.changed() => {
+                            // The server's end is gone; the client's end stays open and
+                            // silent, so the client believes the connection is still good.
+                            drop(server);
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                });
+            }
+        });
+        Wire {
+            addr,
+            accepted,
+            drop_next,
+            stall_next,
+            dark,
+        }
+    }
+
+    struct Setup {
+        wire: Wire,
+        /// The client PC's proxy: what the app talks to.
+        proxy: String,
+        /// Requests the school server answered.
+        answered: Arc<AtomicUsize>,
+        _dir: std::path::PathBuf,
+    }
+
+    /// A school server (signing in is its only route), a wire to it, and a client's proxy.
+    async fn setup(keep_alive: Duration, timing: ClientTiming) -> Setup {
+        let dir = std::env::temp_dir().join(format!("madrasa-wire-{}", uuid::Uuid::now_v7()));
+        let identity = load_or_create_identity(&dir).unwrap();
+        let answered = Arc::new(AtomicUsize::new(0));
+        let count = answered.clone();
+        let app = Router::new().route(
+            "/api/v1/auth/login",
+            axum::routing::post(move || {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "token": "t" }))
+                }
+            }),
+        );
+        let (server, serving) = serve_router_tls(
+            "127.0.0.1:0".parse().unwrap(),
+            app,
+            &identity,
+            std::future::pending(),
+            keep_alive,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(serving);
+        let wire = wire(server).await;
+        let (proxy, forwarding) = serve_proxy_with(
+            "127.0.0.1:0".parse().unwrap(),
+            &format!("https://{}", wire.addr),
+            &identity.fingerprint,
+            None,
+            std::future::pending(),
+            timing,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(forwarding);
+        Setup {
+            wire,
+            proxy: format!("http://{proxy}"),
+            answered,
+            _dir: dir,
+        }
+    }
+
+    /// Sign in through the client's proxy: the status, the answer and how long it took.
+    async fn sign_in(s: &Setup) -> (StatusCode, String, Duration) {
+        let started = std::time::Instant::now();
+        let res = reqwest::Client::new()
+            .post(format!("{}/api/v1/auth/login", s.proxy))
+            .json(&serde_json::json!({ "username": "u", "password": "p" }))
+            .send()
+            .await
+            .unwrap();
+        let status = res.status();
+        (status, res.text().await.unwrap(), started.elapsed())
+    }
+
+    fn timing(pool_idle: Duration) -> ClientTiming {
+        ClientTiming {
+            // Half a second stands in for the three a client gives a connection.
+            connect: Duration::from_millis(500),
+            // Two seconds stand in for the two minutes a client waits for an answer.
+            answer: Duration::from_secs(2),
+            pool_idle,
+        }
+    }
+
+    /// The fault: a connection kept for later has died without the client knowing. With the
+    /// old idle time (90 s) the client uses it again; the request goes nowhere and the
+    /// person waits for the whole answer time before being told the server is unreachable,
+    /// while the server is in fact there.
+    #[tokio::test]
+    async fn a_connection_that_died_unseen_was_used_again_with_the_old_idle_time() {
+        let s = setup(KEEP_ALIVE, timing(OLD_POOL_IDLE)).await;
+        let (status, _, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK);
+        s.wire.go_dark();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        let (status, body, took) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("server_unreachable"), "{body}");
+        assert!(body.contains("stopped answering"), "{body}");
+        assert!(
+            took >= Duration::from_millis(1900),
+            "gave up after {took:?}"
+        );
+        // It never tried a new connection, and the server was never asked a second time.
+        assert_eq!(s.wire.connections(), 1);
+        assert_eq!(s.answered.load(Ordering::SeqCst), 1);
+        // Not sent again either: a request that may have reached the server is not repeated.
+    }
+
+    /// The fix: a connection unused for longer than the idle time is not used again. The
+    /// same dead connection, the same wait, and the request goes out on a new one at once.
+    #[tokio::test]
+    async fn a_connection_that_died_unseen_is_not_used_again_after_the_idle_time() {
+        let s = setup(KEEP_ALIVE, timing(Duration::from_millis(300))).await;
+        let (status, _, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK);
+        s.wire.go_dark();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        let (status, body, took) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(took < Duration::from_millis(1800), "took {took:?}");
+        assert_eq!(s.wire.connections(), 2, "a new connection was made");
+        assert_eq!(s.answered.load(Ordering::SeqCst), 2);
+    }
+
+    /// The school server now closes a connection nobody has used for its keep-alive time
+    /// (it never did before), and a client that still held it notices and connects again:
+    /// nobody sees an error.
+    #[tokio::test]
+    async fn the_server_closes_an_idle_connection_and_the_client_connects_again() {
+        // A second and a half stands in for the two minutes of the real keep-alive.
+        let s = setup(Duration::from_millis(1500), timing(OLD_POOL_IDLE)).await;
+        let (status, _, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK);
+        // Used again within the keep-alive: the same connection.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (status, _, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(s.wire.connections(), 1, "one connection for both");
+
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let (status, body, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(s.wire.connections(), 2, "the server had closed the first");
+        assert_eq!(s.answered.load(Ordering::SeqCst), 3);
+    }
+
+    /// A request that fails before it is sent (here: the connection is cut the moment it is
+    /// made, before anything could go over it) is sent once more, and only once.
+    #[tokio::test]
+    async fn a_request_that_failed_before_it_was_sent_is_sent_once_more() {
+        let s = setup(KEEP_ALIVE, timing(POOL_IDLE)).await;
+        s.wire.drop_next.store(1, Ordering::SeqCst);
+        let (status, body, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            s.wire.connections(),
+            2,
+            "the first was cut, the second carried it"
+        );
+        assert_eq!(
+            s.answered.load(Ordering::SeqCst),
+            1,
+            "the server saw it once"
+        );
+    }
+
+    /// Cut twice in a row: the person is told, after two attempts and no more, and it is
+    /// said as what it was (never sent), so a change would be queued as not yet applied.
+    #[tokio::test]
+    async fn a_request_is_not_sent_a_third_time() {
+        let s = setup(KEEP_ALIVE, timing(POOL_IDLE)).await;
+        s.wire.drop_next.store(2, Ordering::SeqCst);
+        let (status, body, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("could not be reached"), "{body}");
+        assert_eq!(s.wire.connections(), 2);
+        assert_eq!(s.answered.load(Ordering::SeqCst), 0);
+        // The wire is whole again: the next request goes through.
+        let (status, _, _) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A server that is too busy to take a connection for a moment: the attempt runs out
+    /// of time, nothing was sent, and the second attempt finds the server there. (The most
+    /// likely story behind the 16 refused sign-ins of the 24-hour run: measured on a busy
+    /// test server, one new connection in a hundred took over a second.)
+    #[tokio::test]
+    async fn a_connection_that_took_too_long_to_make_is_tried_once_more() {
+        let s = setup(KEEP_ALIVE, timing(POOL_IDLE)).await;
+        s.wire.stall_next.store(1, Ordering::SeqCst);
+        let (status, body, took) = sign_in(&s).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            took >= Duration::from_millis(450),
+            "the first attempt waited: {took:?}"
+        );
+        assert_eq!(s.wire.connections(), 2);
+        assert_eq!(
+            s.answered.load(Ordering::SeqCst),
+            1,
+            "the server saw it once"
+        );
+
+        // Twice in a row the server is taken to be away: said after two waits, not three.
+        let fresh = setup(KEEP_ALIVE, timing(POOL_IDLE)).await;
+        fresh.wire.stall_next.store(5, Ordering::SeqCst);
+        let (status, body, _) = sign_in(&fresh).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("could not be reached"), "{body}");
+        assert_eq!(fresh.wire.connections(), 2, "two attempts, not three");
+    }
+
+    #[test]
+    fn the_client_lets_go_of_a_connection_long_before_the_server_does() {
+        assert_eq!(ClientTiming::default().pool_idle, POOL_IDLE);
+        assert!(POOL_IDLE * 2 <= KEEP_ALIVE);
+        // Clients up to v0.6.1 kept a connection for 90 s: still below the keep-alive, so a
+        // school that upgrades its server first gets no new failures from its old clients.
+        assert!(OLD_POOL_IDLE < KEEP_ALIVE);
     }
 }

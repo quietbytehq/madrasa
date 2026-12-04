@@ -148,7 +148,7 @@ pub fn seal(
     context: &[u8],
 ) -> Result<Deposit, EscrowError> {
     let recipient = decode32(escrow_public_key)?;
-    let ephemeral = EphemeralSecret::random_from_rng(rand::thread_rng());
+    let ephemeral = EphemeralSecret::random();
     let ephemeral_public = PublicKey::from(&ephemeral).to_bytes();
     let shared = ephemeral.diffie_hellman(&PublicKey::from(recipient));
     let key = seal_key(shared.as_bytes(), &ephemeral_public, &recipient, context);
@@ -356,6 +356,44 @@ mod tests {
     use super::*;
 
     const SCHOOL: &[u8] = b"school-0001";
+
+    fn bytes32(hex: &str) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex");
+        }
+        out
+    }
+
+    /// The key exchange gives the answers of its standard (RFC 7748, section 6.1): what a
+    /// deposit or a backup written with one version of the library must still open with
+    /// the next.
+    #[test]
+    fn the_key_exchange_gives_the_standards_answers() {
+        let alice = bytes32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let alice_public =
+            bytes32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let bob = bytes32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        let bob_public =
+            bytes32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let shared = bytes32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+
+        let alice = StaticSecret::from(alice);
+        let bob = StaticSecret::from(bob);
+        assert_eq!(PublicKey::from(&alice).to_bytes(), alice_public);
+        assert_eq!(PublicKey::from(&bob).to_bytes(), bob_public);
+        assert_eq!(
+            alice
+                .diffie_hellman(&PublicKey::from(bob_public))
+                .to_bytes(),
+            shared
+        );
+        assert_eq!(
+            bob.diffie_hellman(&PublicKey::from(alice_public))
+                .to_bytes(),
+            shared
+        );
+    }
 
     fn dek() -> [u8; 32] {
         let mut d = [0u8; 32];

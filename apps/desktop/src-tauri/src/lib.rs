@@ -104,6 +104,12 @@ async fn probe_server(url: String) -> Result<lan::Probe, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_bounded(madrasa_runtime::memory::bound())
+}
+
+/// The app. `memory` is what `madrasa_runtime::memory::bound()` did at the very start of
+/// `main`, before any other thread existed (ADR 0012); it is only logged here.
+pub fn run_bounded(memory: madrasa_runtime::memory::Bound) {
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| "info,sqlx=warn".into())
@@ -117,6 +123,7 @@ pub fn run() {
             .init(),
         None => tracing_subscriber::fmt().with_env_filter(filter()).init(),
     }
+    tracing::info!("memory: {memory}");
     lan::init();
 
     let context = tauri::generate_context!();

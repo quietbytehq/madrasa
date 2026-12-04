@@ -179,8 +179,8 @@ jobs:
     #  - scripts/soak-test.sh, for six minutes: a server with the bundled PostgreSQL used by
     #    people and client PCs that come and go, restarted three times (once by a power
     #    cut). No request may fail while its server is up and no database process may be
-    #    left behind. The 8-hour run that also judges memory is done by hand before a
-    #    release (docs/TESTING.md).
+    #    left behind. Memory is watched by the job below (half an hour without a restart)
+    #    and by a run of many hours done by hand before a release (TESTING.md).
     name: Reliability (upgrade from 0.4.1, short long-run test)
     runs-on: ubuntu-24.04
     services:
@@ -233,6 +233,8 @@ jobs:
         env:
           SOAK_PROFILE: dev
           SOAK_WORK: ${{ runner.temp }}/soak
+          # The allocator's arenas are capped (ADR 0012): 3 heaps with the cap, 17 without.
+          SOAK_MAX_ALLOCATOR_HEAPS: "8"
         run: scripts/soak-test.sh 6
       - name: Keep the long-run test's results and logs
         if: always()
@@ -242,7 +244,57 @@ jobs:
           path: |
             ${{ runner.temp }}/soak/results.md
             ${{ runner.temp }}/soak/samples.csv
+            ${{ runner.temp }}/soak/failures.txt
             ${{ runner.temp }}/soak/*.log
+          retention-days: 14
+
+  memory:
+    # The long-run test once more, this time watching the server's memory over one unbroken
+    # half hour (no restarts of the server; client PCs still come and go, backups and
+    # exports still run). Two things fail it (ADR 0012 has the measurements behind both):
+    #  - memory, after the first fifth of the run, rises faster than SOAK_MEMORY_MB_PER_HOUR.
+    #    A server whose memory is in order rose by 6 to 8 MB an hour in such runs; the limit
+    #    is five times that and catches a gross leak. It cannot catch a slow one (the 22 MB
+    #    an hour that the 24-hour run found are 9 MB in the minutes judged here): that needs
+    #    the run of many hours done by hand before a release (TESTING.md).
+    #  - the server's allocator has made more heaps than SOAK_MAX_ALLOCATOR_HEAPS: its
+    #    arenas are then not capped. With the cap there are 2 or 3, without it 17.
+    name: Memory (half an hour of the long-run test; trend and allocator heaps under their limits)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: reliability
+          save-if: false
+      - name: Cache bundled PostgreSQL archive
+        uses: actions/cache@v5
+        with:
+          path: ~/.theseus/postgresql
+          key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Long-run test, thirty minutes without a restart, memory judged
+        env:
+          SOAK_PROFILE: dev
+          SOAK_WORK: ${{ runner.temp }}/soak-memory
+          SOAK_RESTARTS: "0"
+          SOAK_MEMORY_MB_PER_HOUR: "40"
+          SOAK_MAX_ALLOCATOR_HEAPS: "8"
+        run: scripts/soak-test.sh 30
+      - name: Keep the run's results and logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: soak-memory
+          path: |
+            ${{ runner.temp }}/soak-memory/results.md
+            ${{ runner.temp }}/soak-memory/samples.csv
+            ${{ runner.temp }}/soak-memory/failures.txt
+            ${{ runner.temp }}/soak-memory/*.log
           retention-days: 14
 
   rust-windows:
@@ -382,6 +434,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+      # The Android build fetches Gradle itself and some hundreds of libraries. Fetched
+      # afresh on every run, they made Maven Central refuse the runner now and then
+      # ("429 Too Many Requests"), and the job failed with nothing wrong in the code.
+      - name: Keep Gradle and its libraries between runs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/parent/package.json', 'apps/parent/src-tauri/Cargo.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
       - name: Build the APK
         run: scripts/build-parent-apk.sh

@@ -8,6 +8,8 @@
 //!   in *school server* mode (the certificate is kept under the data directory, and its
 //!   fingerprint is logged and written to `<data dir>/tls/fingerprint.txt`)
 //! - `RUST_LOG` tracing filter, default `info`
+//! - `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` (Linux) when set, the server leaves that
+//!   setting of the allocator alone instead of bounding it itself (ADR 0012)
 //!
 //! `madrasa-server proxy` runs what the desktop app runs in *client* mode instead: a
 //! loopback proxy to a school server, with the offline queue (ADR 0009). The automated GUI
@@ -22,13 +24,26 @@ use madrasa_api::bootstrap::{Database, DatabaseSource};
 use madrasa_api::{server, AppState};
 use std::net::SocketAddr;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // First of all, before any other thread exists: the allocator's memory is bounded
+    // (ADR 0012). Only then the runtime and its worker threads.
+    let memory = madrasa_runtime::memory::bound();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(memory))
+}
+
+async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    tracing::info!("memory: {memory}");
+    // One request's long work (an export, a backup) must not hold up every other request
+    // and every client PC (ADR 0013). Kept until the server stops.
+    let _attended = madrasa_runtime::keep_attended();
 
     if std::env::args().nth(1).as_deref() == Some("proxy") {
         return proxy().await;

@@ -377,7 +377,7 @@ pub mod archive {
         rand::thread_rng().fill_bytes(&mut file_key);
         rand::thread_rng().fill_bytes(&mut fk_nonce);
         rand::thread_rng().fill_bytes(&mut payload_nonce);
-        let eph = EphemeralSecret::random_from_rng(rand::thread_rng());
+        let eph = EphemeralSecret::random();
         let eph_pub = PublicKey::from(&eph).to_bytes();
         let shared = eph.diffie_hellman(&PublicKey::from(recipient));
         let kek = wrap_key(shared.as_bytes(), &eph_pub, &recipient);

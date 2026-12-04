@@ -2601,6 +2601,193 @@ the Windows jobs, the installers and the hub image.
 2. The memory question (decision 12) is unchanged, and more worth settling now that the
    pool's guard is gone: the same 24-hour run answers both.
 
+### 2026-12-04 — The 24-hour run: memory bounded, the server no longer freezes behind one long request (branch `claude/kind-franklin-ac2vjh-soak-fixes`)
+
+**The owner's 24-hour long-run test** (`scripts/soak-test.sh 1440`, a real machine) settled
+decision 12 of the pilot summary and found one thing more:
+
+| | Result |
+| --- | --- |
+| Server memory, as built | +22 MB an hour, still rising |
+| Server memory, started with `MALLOC_ARENA_MAX=2` | +4.7 MB an hour, flat between 152 and 184 MB |
+| So | allocator arenas, not a leak |
+| Requests | about 1.8 million; 16 failed while the school server was up: `POST /auth/login` and `/auth/logout` through a client PC, `503 server_unreachable`, "error sending request" |
+
+The sqlx upgrade, TESTING.md and README for v0.6.1-alpha and the version 0.6.1 asked for
+with this were already on `main` (the entry above). Still not tagged.
+
+**A. Memory is bounded by default** (ADR 0012, new crate `crates/runtime`).
+`madrasa-server`, the desktop app and `madrasa-nexus` bound glibc's allocator as the first
+thing in `main`, before any thread exists, and log what they did. Chosen over mimalloc or
+jemalloc because the cap on arenas is the exact setting the 24 hours measured, it adds no
+code to what is shipped, and it changes nothing on Windows; the ADR has the table.
+`MALLOC_ARENA_MAX` and `MALLOC_MMAP_THRESHOLD_` in the environment still win.
+- **Two arenas.** Measured here, two half-hour runs side by side (cap;
+  `MALLOC_ARENA_MAX=32`): memory 199 MB against 272 MB; allocator heaps 3 against 17;
+  requests served 21,165 against 21,629.
+- **Large blocks go back to the system, found while setting the CI limit.** With the arenas
+  capped, two half-hour runs of the same build side by side measured +4.8 and +133.7 MB an
+  hour, and memory sat anywhere between 143 and 265 MB in steps of 19 MB. The steps are
+  password checks: Argon2 takes 19 MB for each, and glibc, after the first, keeps such
+  blocks in an arena instead of handing them back (this is the "152 to 184 MB" of the
+  24-hour run too). The servers now fix the size from which a block is taken from the
+  system and handed back when freed at 4 MB. Three half-hour runs with that: +7.9, +6.3
+  and +3.5 MB an hour, each resting at one level (167, 163 and 190 MB; why the third rests
+  higher was not looked into, it did not move during the run). The third is the build as
+  committed, under the CI job's limits: 25,427 requests, none failed, 2 allocator heaps.
+- **Speed: no difference that can be measured**, release build, sixteen clients at once,
+  three rounds each: the cap on arenas about 2,520 requests a second with and 2,480
+  without; large blocks handed back about 2,560 with and 2,650 without, and sign-ins (the
+  work that asks for the block) 146 to 161 a second with and 149 to 167 without, median
+  23 to 26 ms either way. The rounds differ more than the settings.
+- **What a short run can and cannot show.** Thirty minutes cannot see the 22 MB an hour of
+  the 24-hour run: that is 9 MB in the minutes judged, and a healthy server's own settling
+  is of that size. So the CI run asked for judges two things, and says so: memory may not
+  rise by more than 40 MB an hour after warm-up (five times what a healthy run showed; a
+  gross leak), and the server may not have more than 8 allocator heaps (the cap is in
+  force: this is the check that fails if the cap is lost). The rise is the median of the
+  slopes between all pairs of samples, so a sample that caught a password check or a backup
+  in progress does not move it. New CI job *Memory*: thirty minutes of the long-run test
+  without a restart. The six-minute run of *Reliability* checks the heaps too.
+
+**B. The 16 refused requests.** The suspected cause, a connection the server had closed on
+its keep-alive, **is ruled out**: the server had no keep-alive at all (a connection left
+idle for 100 s was still answered). Looking further found what most likely did it:
+- **The server froze for as long as one request did long work.** One of its threads waits
+  at the doors; when it left to build an export or compress a backup, nobody took its
+  place, and the server accepted no connection and answered nobody with its other threads
+  idle. Measured on a test server under the long-run test's load: one new connection in a
+  hundred took 1.1 to 1.8 s (a client PC gives up after 3), and in every such moment
+  exactly one thread was busy, caught building the "Export everything" workbook or
+  compressing. Fixed for all such work at once (ADR 0013, `madrasa_runtime::keep_attended`):
+  answers slower than 0.3 s fell from 45 to 2 in two minutes, the slowest new connection
+  from 1,759 ms to 379 ms.
+- **A guess of mine that was wrong, and is not in the change:** that the password check at
+  sign-in was what held the threads. Moving it off them changed nothing in the measurement
+  and was taken out again.
+- **What was asked for, done as well:** the client stops reusing a connection after 20 idle
+  seconds (it was 90); the server now has a keep-alive, 120 s, so the client always lets go
+  first; a request that failed before it was sent (no connection, a connection that took
+  too long, a connection found closed) is sent once more, whatever the request. And a
+  refusal now says what happened underneath instead of "error sending request".
+- **Not proven: that the 16 failures are gone.** They were not reproduced as such. It needs
+  the 24 hours again on the same machine.
+
+**Tests.** Run here on the change as committed: `cargo fmt --check`; clippy with
+warnings as errors over the workspace and over the desktop shell, with the Rust this
+machine had (1.97) and with CI's (1.100.1); the whole Rust suite against PostgreSQL 16, 599
+tests passed, none failed (one ignored as before, the timing test of a full year of data),
+and the desktop shell's 6. New among them:
+- `crates/runtime/tests/arenas.rs`, a program of its own because the bounds must be set
+  before any thread exists: 2 arenas with the bound, 17 without, 4 with
+  `MALLOC_ARENA_MAX=4`; of two 19 MB blocks taken one after the other the second comes
+  from the system again with the bound (19 MB) and from an arena without (0 MB).
+- `crates/runtime/tests/attended.rs`: a quick request is answered at once while another
+  does 1.2 s of work; without the guard it waits for that work (this one tells us when a
+  later tokio no longer needs the guard); nothing is started on a one-thread runtime.
+- `crates/api/src/lan.rs`, seven tests behind a wire the test can cut: **a stale pooled
+  connection reproduced** (a connection that died unseen is used again with the old idle
+  time of 90 s and the request fails; with 20 s it is not used again and the request is
+  answered); the server closes an idle connection and the client connects again; a request
+  that failed before it was sent is sent once more; never a third time; a connection that
+  took too long to make is tried once more; the client's idle time is at most half the
+  server's keep-alive. Taking the retry out fails two of them, taking the server's timer
+  out fails one.
+- The long-run test, thirty minutes without a restart under the CI job's limits: passed,
+  25,427 requests, none failed.
+
+Not run here: the browser tests and the bundled PostgreSQL (its download is refused in this
+session); CI runs both.
+
+**Advisories published while this was in work** (the *Dependency audit* job turned red on
+the first push; none is from this change, all are fixed in it rather than set aside):
+- `calamine` 0.38, the reader of imported spreadsheets: crafted `.xls`, `.xlsb` or `.ods`
+  files could crash it or make it take unbounded memory (RUSTSEC-2026-0628, high). Now
+  0.39.0. It reads what a user uploads, so this one matters to a school.
+- `curve25519-dalek` 4.1.3, under the key exchange of backups and of the hub's key escrow:
+  an arithmetic fault in its AVX-512 code (RUSTSEC-2026-0620). Now 5.1.0, through
+  `x25519-dalek` 3.0. The new version makes its one-time secret from the system's
+  randomness itself (`EphemeralSecret::random()`); nothing else changed in our code. A new
+  test holds the key exchange to the standard's own example (RFC 7748, section 6.1; the
+  expected values checked against OpenSSL), which is what says a backup or deposit written
+  before the upgrade still opens after it; the existing backup and escrow tests pass (the
+  upgrade test from 0.4.1 runs in CI).
+- Two packages used only while developing (not shipped): `cross-spawn` 7.0.6 under ESLint
+  (command injection on Windows, critical) and `ws` 8.22.0 under jsdom (memory exhaustion,
+  high). The lockfile now has 7.1.2 and 8.23.1; `pnpm audit --audit-level high` passes,
+  and lint, the type check and the 331 front-end unit tests pass with them.
+
+Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
+a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
+both accept. The Android build failed twice on Maven Central answering "too many
+requests" (429) while Gradle fetched its libraries: nothing in the code, but not chance
+either. The job downloaded Gradle and some hundreds of libraries afresh on every run. CI
+now keeps them between runs (`actions/cache` on `~/.gradle`), so a run asks Maven Central
+for nothing unless the libraries changed. Not yet seen to help: the first run after this
+still downloads everything. The Release workflow builds the package the same way and is
+not changed here: if it meets the same refusal, run it again.
+
+**Two jobs that each failed once while this was in work, and what was behind them.**
+Neither comes from this change; both had been waiting in `main` for their turn.
+- *Reliability*, once in six runs: "client 1 still had 51 changes waiting". **A real
+  fault, in the product.** A change that is being saved when the server is cut off leaves its key marked
+  "running". The restarted server answered the client's next attempt "still being saved,
+  try again shortly" for ten minutes before admitting it did not know, and a client PC
+  sends its changes strictly in order: everything entered on that PC in those ten minutes
+  waited behind the one change. The test cuts the server off under load, so now and then
+  a change is in flight at that instant. Now the restarted server knows when it started
+  (`AppState::started`, by the database's clock) and says "unknown, check whether it was saved" at the first attempt for
+  any key older than that; the client lists that one change for a person and sends the
+  rest. Reproduced before the fix in a test (`crates/api/tests/offline.rs`,
+  `a_change_cut_short_by_a_server_stop_is_told_apart_at_once_after_the_restart`: it failed
+  with "idempotency_in_progress", it passes now); a second new test there holds the server
+  to the other half of the promise, that a change whose caller went away still finishes
+  and its answer is kept (that one passed before and after). That this is what happened in
+  the failed CI run is an inference: the run's logs could not be fetched from here. So the
+  long-run test now prints what holds a queue that did not empty (the first change in
+  line, how often it was tried, the server's last answer) and which changes a client
+  listed for a person.
+- *GUI tests*, once: the parent app's results screen showed "Mathematics Absent" for the
+  first demo pupil, and the test wanted marks there. The demo school marks about 2% of
+  papers absent, so now and then that paper is one of them. It now accepts either for
+  Mathematics and asks for marks in the total row.
+
+**The new *Memory* job failed once in its first eight runs, and not on memory.** Memory
+and heaps were within their limits in all eight (-5.3, +1.3, +4.5, +7.9, +9.2, +16.8, +22.8
+and +24.5 MB an hour against 40; 2 heaps, 1 in one run). What failed was a check the long-run test already
+had and no half-hour run in CI had ever reached: "School server open files grew by about
+29". **A fault of the test, made visible by this change.** It fitted a straight line
+through the number of files the server had open at each sample. Watched on a running
+server, second by second: its sockets stay at about 20, and everything above that is
+"Export everything" at work, which writes each sheet to a temporary file (71 of them) and
+lets them go when the workbook is built, two or three seconds later. So the number moves
+between 20 and 300 within a minute, and over 24 minutes the line shows where the exports
+fell: the eight CI runs gave "trends" of -50,
+-21, -11, +21, +26, +27, +45 and +73 files an hour, and seven half-hour runs here from -30
+to +136. The rule allowed about 20 files of growth over the stretch;
+two of the fifteen runs were over it.
+Open files are now judged with the server at rest: a descriptor that leaked is still open
+when no export is at work, so the fewest open in the last third of the stretch are held
+against the fewest in the first, and may be 10 more. In the eleven runs kept here the
+server rested at 21 to 25 files in every third, never 4 apart within a run; with one
+descriptor a minute added to those samples as a leak would, the thirds of every half-hour
+run came 14 or more apart. The straight-line trend is still printed, no longer judged.
+A half-hour run here under the job's settings with the new rule: passed; 25,227 requests,
+none failed; memory +1.9 MB an hour; open files at rest 22, 22 and 23 in the three thirds,
+while the straight line through all samples read +56 an hour, 22 files over the stretch,
+which the old rule would have failed. (A ninth CI run, on the commit before this fix,
+failed the old check the same way: +71 files an hour, memory +1.4 MB an hour, 2 heaps.)
+
+**For the owner.**
+1. **Run the 24 hours again** on the same machine with this build: no environment variable
+   this time. Memory should stay flat by itself, and the 16 should be gone; if any remain,
+   `failures.txt` now holds the cause.
+2. **Long work still occupies a thread.** With the guard a backup or export holds up only
+   itself; four at once would still fill the server. Moving that work off the request
+   threads is the proper further step; say if you want it.
+3. Windows: neither the memory rise nor the freeze has been measured there. The freeze
+   guard runs on every system; the allocator cap is for Linux only.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

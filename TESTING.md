@@ -790,9 +790,10 @@ that are checked, larger schools, wording, keyboard).
 
 ## 13. New in v0.6.1-alpha
 
-Tasks 108 to 116. A small release before the first school: passwords in the head office
+Tasks 108 to 118. A small release before the first school: passwords in the head office
 console, an import that is not lost when Madrasa is closed, three Urdu words settled, and
-one change nobody should notice (see "Under the hood" at the end of this section).
+changes nobody should notice except by their absence (see "Under the hood" at the end of
+this section).
 
 Upgrading from v0.6.0-alpha: make a backup, then install v0.6.1 over it. Nothing in the
 database changes between the two, so the first start does no conversion and a backup made
@@ -865,6 +866,43 @@ library and passes on the new one), but a school with several PCs is the real te
 day's work on client PCs, **anything that was saved and is not there the next morning** is
 the first thing to tell us, with the time it was entered and on which PC.
 
+Two more changes of the same kind came out of a 24-hour test of the school server:
+
+- **Memory.** Left running, the school server's memory rose by about 22 MB an hour. It was
+  not a leak but the way the system's memory allocator spreads over many pools; Madrasa now
+  tells it to use two, and in the same 24-hour test memory then stayed between 152 and
+  184 MB. Madrasa now also hands the large block that every password check needs straight
+  back to the system (the allocator used to keep such blocks); in half-hour tests memory
+  then rested at one level. This applies on Linux (the server, the app when it is the school server, and the
+  hub). On Windows the allocator has no such pools; whether memory rises there has not been
+  measured (task 118).
+- **Client PCs and the server.** In that test 16 of about 1.8 million requests from client
+  PCs were refused with "the school server cannot be reached" while the server was running:
+  all of them signing in or out. Looking for the cause we found that **the school server
+  stopped answering everyone for as long as one request did long work** (building "Export
+  everything", compressing a backup): on a test server one new connection in a hundred
+  waited over a second, and a client PC gives up after three. That is fixed: long work now
+  holds up only its own request. We also tightened how a client PC keeps and reuses its
+  connections to the server, and it now tries once more when a request never left the PC.
+  We could not make the 16 refusals themselves happen again, so we cannot promise they are
+  gone.
+- **After a power cut on the server.** A change that was being saved at the instant the
+  server lost power cannot be told saved from unsaved. The client PC that sent it used to
+  hold everything else it had to send for ten minutes before saying so. Now it says so as
+  soon as the server is back: that one change appears under "could not be sent" with the
+  advice to check whether it was saved, and the rest goes through.
+
+117. **Work on a client PC while the server is busy.** On the server PC start *Export
+     everything* (Backup page) or *Back up now*, and at the same moment keep working on a
+     client PC: open students, take a payment, sign out and in again. The client PC must
+     stay "Connected" and answer as usual. If signing in on a client PC ever says the
+     school server cannot be reached while the server PC is on and other PCs work, tell us
+     the time; the details under the message now say what happened underneath.
+118. **Memory over days.** If you leave a server PC on for days, note Madrasa's memory
+     (Task Manager on Windows, System Monitor on Linux) on the first day and a few days
+     later, and send us both numbers and which system it is. On Linux it should stay about
+     where it was; on Windows we have no measurement at all.
+
 ## 14. For the person who installs (not everyday use)
 
 Three scripts in `scripts/` test what a tester cannot do by hand; each says at its top what
@@ -876,10 +914,11 @@ it needs. They are run by us before a release; a school does not need them.
 - `scripts/soak-test.sh 480`: eight hours of use with client PCs switched off and on, the
   server restarted and its power cut; no request may fail, memory must not grow, no
   database process may be left behind.
-  Our own eight-hour run of 26 November was cut off after 5 h 53 min by the machine it ran
-  on. No request had failed, but the server's memory was still rising, so this one is
-  **not passed yet** and has to be run again on a PC that stays on (docs/PROGRESS.md,
-  "Summary for the owner", decision 12).
+  It has since been run for 24 hours on a real machine, with what it found fixed in
+  v0.6.1 (section 13, "Under the hood"): memory that rose until the allocator was capped,
+  and 16 refused requests in 1.8 million, for which a likely cause was found and removed.
+  **It has not been run again for 24 hours on the build with those fixes.** A half-hour run
+  that watches the server's memory is part of every change now (CI).
 - `scripts/upgrade-test.sh`: a school on 0.4.1 is upgraded in place; every record must
   still be there.
 
