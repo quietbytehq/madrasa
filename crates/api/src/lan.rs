@@ -812,6 +812,18 @@ mod connection_tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::watch;
 
+    /// Take one from a count unless it is at zero; whether one was taken.
+    fn take_one(count: &AtomicUsize) -> bool {
+        let mut seen = count.load(Ordering::SeqCst);
+        while seen > 0 {
+            match count.compare_exchange(seen, seen - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => seen = now,
+            }
+        }
+        false
+    }
+
     /// What reqwest's own default was, and so what Madrasa's clients did until v0.6.1.
     const OLD_POOL_IDLE: Duration = Duration::from_secs(90);
 
@@ -855,18 +867,12 @@ mod connection_tests {
                     return;
                 };
                 count.fetch_add(1, Ordering::SeqCst);
-                if dropping
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-                {
+                if take_one(&dropping) {
                     // Closed before a single byte: the client's connection attempt fails.
                     drop(client);
                     continue;
                 }
-                if stalling
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-                {
+                if take_one(&stalling) {
                     tokio::spawn(async move {
                         let _held = client;
                         std::future::pending::<()>().await;

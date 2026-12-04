@@ -2674,9 +2674,10 @@ idle for 100 s was still answered). Looking further found what most likely did i
   the 24 hours again on the same machine.
 
 **Tests.** Run here on the change as committed: `cargo fmt --check`; clippy with
-warnings as errors over the workspace and over the desktop shell; the whole Rust suite
-against PostgreSQL 16, 596 tests passed, none failed (one ignored as before, the timing
-test of a full year of data), and the desktop shell's 6. New among them:
+warnings as errors over the workspace and over the desktop shell, with the Rust this
+machine had (1.97) and with CI's (1.100.1); the whole Rust suite against PostgreSQL 16, 597
+tests passed, none failed (one ignored as before, the timing test of a full year of data),
+and the desktop shell's 6. New among them:
 - `crates/runtime/tests/arenas.rs`, a program of its own because the bounds must be set
   before any thread exists: 2 arenas with the bound, 17 without, 4 with
   `MALLOC_ARENA_MAX=4`; of two 19 MB blocks taken one after the other the second comes
@@ -2697,6 +2698,25 @@ test of a full year of data), and the desktop shell's 6. New among them:
 
 Not run here: the browser tests and the bundled PostgreSQL (its download is refused in this
 session); CI runs both.
+
+**Two advisories published while this was in work** (the *Dependency audit* job turned red
+on the first push; neither is from this change, both are fixed in it rather than set
+aside):
+- `calamine` 0.38, the reader of imported spreadsheets: crafted `.xls`, `.xlsb` or `.ods`
+  files could crash it or make it take unbounded memory (RUSTSEC-2026-0628, high). Now
+  0.39.0. It reads what a user uploads, so this one matters to a school.
+- `curve25519-dalek` 4.1.3, under the key exchange of backups and of the hub's key escrow:
+  an arithmetic fault in its AVX-512 code (RUSTSEC-2026-0620). Now 5.1.0, through
+  `x25519-dalek` 3.0. The new version makes its one-time secret from the system's
+  randomness itself (`EphemeralSecret::random()`); nothing else changed in our code. A new
+  test holds the key exchange to the standard's own example (RFC 7748, section 6.1; the
+  expected values checked against OpenSSL), which is what says a backup or deposit written
+  before the upgrade still opens after it; the existing backup, escrow and upgrade tests
+  pass.
+
+Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
+a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
+both accept. The Android build failed once on Maven Central answering "too many requests".
 
 **For the owner.**
 1. **Run the 24 hours again** on the same machine with this build: no environment variable

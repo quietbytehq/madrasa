@@ -46,10 +46,10 @@ argon2 = { version = "0.5", features = ["std"] }
 aes-gcm = "0.10"
 rand = "0.8"
 sha2 = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 hkdf = "0.12"
 flate2 = "1"
-calamine = { version = "0.38", features = ["dates"] }
+calamine = { version = "0.39", features = ["dates"] }
 csv = "1"
 rust_xlsxwriter = "0.104"
 base64 = "0.22"
