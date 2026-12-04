@@ -2724,8 +2724,8 @@ requests" (429) while Gradle fetched its libraries: nothing in the code, but not
 either. The job downloaded Gradle and some hundreds of libraries afresh on every run. CI
 now keeps them between runs (`actions/cache` on `~/.gradle`), so a run asks Maven Central
 for nothing unless the libraries changed. Not yet seen to help: the first run after this
-still downloads everything. The Release workflow builds the package the same way without
-the cache, on purpose: a release is built from nothing.
+still downloads everything. The Release workflow builds the package the same way and is
+not changed here: if it meets the same refusal, run it again.
 
 **Two jobs that each failed once while this was in work, and what was behind them.**
 Neither comes from this change; both had been waiting in `main` for their turn.
