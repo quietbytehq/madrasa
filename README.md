@@ -74,6 +74,7 @@ crates/core/         domain logic (fees, grading, permissions): pure, well teste
 crates/db/           migrations, queries
 crates/demo-data/    fake data generator
 crates/nexus/        Madrasa Nexus hub server
+crates/runtime/      what every server sets up first: bounded memory, attended doors
 docs/                spec.md, task lists, progress log, architecture decisions (docs/adr/)
 ```
 
@@ -121,11 +122,13 @@ scripts/load-test.sh        # 5,000 students, three years of records: screens un
 scripts/upgrade-test.sh     # a school on 0.4.1 with data, upgraded in place: nothing lost
 scripts/soak-test.sh 480    # 8 hours of use with clients coming and going, restarts and a
                             # power cut: no failed request, no memory growth, no database
-                            # process left behind (bundled PostgreSQL; not as root)
+                            # process left behind (bundled PostgreSQL; not as root).
+                            # 1440 for the 24 hours that found what ADR 0012 and 0013 fix
 ```
 
 Continuous integration (`.github/workflows/ci.yml`) runs lint, type checks, tests, the GUI
-tests, the upgrade test, six minutes of the long-run test and the desktop, hub image and
+tests, the upgrade test, the long-run test twice (six minutes with restarts; half an hour
+watching memory) and the desktop, hub image and
 Android builds on every pull request; tagged `v*-alpha` releases
 publish the unsigned installers, the parent app's APK and the hub image
 (`docs/RELEASING.md`).

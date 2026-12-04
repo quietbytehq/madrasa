@@ -22,8 +22,8 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS build
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p madrasa-nexus --recipe-path recipe.json
-# The whole workspace is needed to resolve Cargo.lock; only the hub and the two library
-# crates it uses (core, db) are compiled.
+# The whole workspace is needed to resolve Cargo.lock; only the hub and the library crates
+# it uses (core, db, demo-data, runtime) are compiled.
 COPY . .
 # Set by the release workflow so the hub reports the release tag as its version.
 ARG MADRASA_RELEASE=""

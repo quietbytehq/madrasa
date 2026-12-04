@@ -1,0 +1,23 @@
+[package]
+name = "madrasa-runtime"
+description = "What every long-running Madrasa server sets up first: bounded memory and attended doors (ADR 0012, ADR 0013)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+tokio = { workspace = true }
+
+# The allocator cap is for Linux with glibc only; elsewhere that part compiles to nothing.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[[test]]
+name = "arenas"
+path = "tests/arenas.rs"
+# Its own `main`: the cap has to be set before any other thread exists, and the test
+# harness starts threads of its own.
+harness = false

@@ -2703,7 +2703,7 @@ Everything overwritten is shown in the connection panel until the user clears it
   the API and shut the bundled database down before the process exits, so the cluster is
   left "shut down", not "in production", and the next start needs no recovery.
 
-## 19. Reliability (pilot stage 4; ADR 0010, ADR 0011)
+## 19. Reliability (pilot stage 4; ADR 0010 to 0013)
 
 ### 19.1 Requests and database connections
 
@@ -2721,6 +2721,29 @@ Everything overwritten is shown in the connection panel until the user clears it
 - **Stopping.** The server stops answering on both listeners (loopback and the school
   network) before the database is shut down, so a request that arrives while it stops
   finds the door closed, and a client PC keeps the change to send later.
+- **One request's long work does not freeze the server** (ADR 0013,
+  `madrasa_runtime::keep_attended`, started by `madrasa-server` in both its modes, the
+  desktop app's backend and `madrasa-nexus`). Without it, while one thread built a large
+  workbook or compressed a backup, the server accepted no connection and answered nobody,
+  with its other threads idle. A thread outside the runtime wakes it every 20 ms so that
+  the place of the thread that left to do the work is taken.
+- **Connections between a client PC and the school server** (ADR 0013, `crates/api/src/lan.rs`).
+  The server closes a connection on which nothing has been asked for 120 s (`KEEP_ALIVE`;
+  before v0.6.1 it never closed one). A client stops reusing a connection it has not used
+  for 20 s (`POOL_IDLE`; before, 90 s): the client always lets go first. A request that
+  failed before it left the client (no connection could be made, or not within the three
+  seconds allowed, or the connection was found closed when the request was handed to it)
+  is sent once more at once, whatever the request; a request that may have reached the
+  server never is. A refusal's `details` carry the whole chain of causes.
+- **Memory** (ADR 0012, `crates/runtime`). `madrasa-server`, the desktop app and
+  `madrasa-nexus` call `madrasa_runtime::memory::bound()` first thing in `main`, before any thread
+  exists: on Linux with glibc it caps the allocator's arenas at two, which is what keeps a
+  long-running server's memory flat, and has every block of 4 MB or more taken from the
+  system and handed back as soon as it is freed (a password check takes 19 MB; without
+  this the allocator keeps such blocks, which made memory move in steps of 19 MB). Both
+  are `mallopt` settings; `MALLOC_ARENA_MAX` and `MALLOC_MMAP_THRESHOLD_` in the
+  environment win when set. Nothing is done on other systems. Each program logs what was
+  done.
 
 ### 19.2 The three tests
 
@@ -2731,5 +2754,15 @@ Everything overwritten is shown in the connection panel until the user clears it
 | `scripts/upgrade-test.sh` | The 0.4.1 server (built from its tag) sets up the demo school and a person's work is added; this build then starts on the same database and data folder. | Every row of every table of the old database is still there with the same values (new columns and tables are fine; sign-ins end by design); the work reads back the same through the new API; the administrator's password signs in; a 0.4.1 backup is refused in words and changes nothing. |
 
 CI runs the upgrade test and six minutes of the long-run test on every push (job
-*Reliability*). The load test and the 8-hour run are done by hand before a release
+*Reliability*), and a second, longer run of the long-run test that watches memory (job
+*Memory*): thirty minutes without a restart, failed by a rise of more than 40 MB an hour
+after warm-up (a healthy server showed +6 to +8; this catches a gross leak, a slow one does
+not show in half an hour) or by more than 8 allocator heaps in the server (its arenas are
+then not capped: 2 or 3 with the cap, 17 without). The load test and a run of many hours are done by hand before a release
 (TESTING.md).
+
+The long-run test's settings: `SOAK_RESTARTS` (restarts of the server, default 3),
+`SOAK_MEMORY_MB_PER_HOUR` (fail when the server's memory, after the first fifth of the
+longest stretch between restarts, rises faster than this; the rise is the median of the
+slopes between all pairs of samples; judged only over 15 minutes or more), `SOAK_MAX_ALLOCATOR_HEAPS` (fail when the server's allocator has made more heaps
+than this, counted from `/proc`), `SOAK_PORT_BASE`, `SOAK_DATABASE_URL`, `SOAK_USERS`.

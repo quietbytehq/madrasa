@@ -3639,11 +3639,14 @@ dependencies = [
  "futures-util",
  "hostname",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ldap3",
  "madrasa-core",
  "madrasa-db",
  "madrasa-demo-data",
  "madrasa-nexus",
+ "madrasa-runtime",
  "postgresql_embedded",
  "rand 0.8.8",
  "rcgen",
@@ -3740,6 +3743,7 @@ dependencies = [
  "anyhow",
  "madrasa-api",
  "madrasa-db",
+ "madrasa-runtime",
  "serde",
  "serde_json",
  "tauri",
@@ -3775,6 +3779,7 @@ dependencies = [
  "madrasa-core",
  "madrasa-db",
  "madrasa-demo-data",
+ "madrasa-runtime",
  "rand 0.8.8",
  "rust_decimal",
  "rust_xlsxwriter",
@@ -3796,6 +3801,14 @@ version = "0.6.1"
 dependencies = [
  "tauri",
  "tauri-build",
+]
+
+[[package]]
+name = "madrasa-runtime"
+version = "0.6.1"
+dependencies = [
+ "libc",
+ "tokio",
 ]
 
 [[package]]

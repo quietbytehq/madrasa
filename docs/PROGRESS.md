@@ -2601,6 +2601,113 @@ the Windows jobs, the installers and the hub image.
 2. The memory question (decision 12) is unchanged, and more worth settling now that the
    pool's guard is gone: the same 24-hour run answers both.
 
+### 2026-12-04 — The 24-hour run: memory bounded, the server no longer freezes behind one long request (branch `claude/kind-franklin-ac2vjh-soak-fixes`)
+
+**The owner's 24-hour long-run test** (`scripts/soak-test.sh 1440`, a real machine) settled
+decision 12 of the pilot summary and found one thing more:
+
+| | Result |
+| --- | --- |
+| Server memory, as built | +22 MB an hour, still rising |
+| Server memory, started with `MALLOC_ARENA_MAX=2` | +4.7 MB an hour, flat between 152 and 184 MB |
+| So | allocator arenas, not a leak |
+| Requests | about 1.8 million; 16 failed while the school server was up: `POST /auth/login` and `/auth/logout` through a client PC, `503 server_unreachable`, "error sending request" |
+
+The sqlx upgrade, TESTING.md and README for v0.6.1-alpha and the version 0.6.1 asked for
+with this were already on `main` (the entry above). Still not tagged.
+
+**A. Memory is bounded by default** (ADR 0012, new crate `crates/runtime`).
+`madrasa-server`, the desktop app and `madrasa-nexus` bound glibc's allocator as the first
+thing in `main`, before any thread exists, and log what they did. Chosen over mimalloc or
+jemalloc because the cap on arenas is the exact setting the 24 hours measured, it adds no
+code to what is shipped, and it changes nothing on Windows; the ADR has the table.
+`MALLOC_ARENA_MAX` and `MALLOC_MMAP_THRESHOLD_` in the environment still win.
+- **Two arenas.** Measured here, two half-hour runs side by side (cap;
+  `MALLOC_ARENA_MAX=32`): memory 199 MB against 272 MB; allocator heaps 3 against 17;
+  requests served 21,165 against 21,629.
+- **Large blocks go back to the system, found while setting the CI limit.** With the arenas
+  capped, two half-hour runs of the same build side by side measured +4.8 and +133.7 MB an
+  hour, and memory sat anywhere between 143 and 265 MB in steps of 19 MB. The steps are
+  password checks: Argon2 takes 19 MB for each, and glibc, after the first, keeps such
+  blocks in an arena instead of handing them back (this is the "152 to 184 MB" of the
+  24-hour run too). The servers now fix the size from which a block is taken from the
+  system and handed back when freed at 4 MB. Three half-hour runs with that: +7.9, +6.3
+  and +3.5 MB an hour, each resting at one level (167, 163 and 190 MB; why the third rests
+  higher was not looked into, it did not move during the run). The third is the build as
+  committed, under the CI job's limits: 25,427 requests, none failed, 2 allocator heaps.
+- **Speed: no difference that can be measured**, release build, sixteen clients at once,
+  three rounds each: the cap on arenas about 2,520 requests a second with and 2,480
+  without; large blocks handed back about 2,560 with and 2,650 without, and sign-ins (the
+  work that asks for the block) 146 to 161 a second with and 149 to 167 without, median
+  23 to 26 ms either way. The rounds differ more than the settings.
+- **What a short run can and cannot show.** Thirty minutes cannot see the 22 MB an hour of
+  the 24-hour run: that is 9 MB in the minutes judged, and a healthy server's own settling
+  is of that size. So the CI run asked for judges two things, and says so: memory may not
+  rise by more than 40 MB an hour after warm-up (five times what a healthy run showed; a
+  gross leak), and the server may not have more than 8 allocator heaps (the cap is in
+  force: this is the check that fails if the cap is lost). The rise is the median of the
+  slopes between all pairs of samples, so a sample that caught a password check or a backup
+  in progress does not move it. New CI job *Memory*: thirty minutes of the long-run test
+  without a restart. The six-minute run of *Reliability* checks the heaps too.
+
+**B. The 16 refused requests.** The suspected cause, a connection the server had closed on
+its keep-alive, **is ruled out**: the server had no keep-alive at all (a connection left
+idle for 100 s was still answered). Looking further found what most likely did it:
+- **The server froze for as long as one request did long work.** One of its threads waits
+  at the doors; when it left to build an export or compress a backup, nobody took its
+  place, and the server accepted no connection and answered nobody with its other threads
+  idle. Measured on a test server under the long-run test's load: one new connection in a
+  hundred took 1.1 to 1.8 s (a client PC gives up after 3), and in every such moment
+  exactly one thread was busy, caught building the "Export everything" workbook or
+  compressing. Fixed for all such work at once (ADR 0013, `madrasa_runtime::keep_attended`):
+  answers slower than 0.3 s fell from 45 to 2 in two minutes, the slowest new connection
+  from 1,759 ms to 379 ms.
+- **A guess of mine that was wrong, and is not in the change:** that the password check at
+  sign-in was what held the threads. Moving it off them changed nothing in the measurement
+  and was taken out again.
+- **What was asked for, done as well:** the client stops reusing a connection after 20 idle
+  seconds (it was 90); the server now has a keep-alive, 120 s, so the client always lets go
+  first; a request that failed before it was sent (no connection, a connection that took
+  too long, a connection found closed) is sent once more, whatever the request. And a
+  refusal now says what happened underneath instead of "error sending request".
+- **Not proven: that the 16 failures are gone.** They were not reproduced as such. It needs
+  the 24 hours again on the same machine.
+
+**Tests.** Run here on the change as committed: `cargo fmt --check`; clippy with
+warnings as errors over the workspace and over the desktop shell; the whole Rust suite
+against PostgreSQL 16, 596 tests passed, none failed (one ignored as before, the timing
+test of a full year of data), and the desktop shell's 6. New among them:
+- `crates/runtime/tests/arenas.rs`, a program of its own because the bounds must be set
+  before any thread exists: 2 arenas with the bound, 17 without, 4 with
+  `MALLOC_ARENA_MAX=4`; of two 19 MB blocks taken one after the other the second comes
+  from the system again with the bound (19 MB) and from an arena without (0 MB).
+- `crates/runtime/tests/attended.rs`: a quick request is answered at once while another
+  does 1.2 s of work; without the guard it waits for that work (this one tells us when a
+  later tokio no longer needs the guard); nothing is started on a one-thread runtime.
+- `crates/api/src/lan.rs`, seven tests behind a wire the test can cut: **a stale pooled
+  connection reproduced** (a connection that died unseen is used again with the old idle
+  time of 90 s and the request fails; with 20 s it is not used again and the request is
+  answered); the server closes an idle connection and the client connects again; a request
+  that failed before it was sent is sent once more; never a third time; a connection that
+  took too long to make is tried once more; the client's idle time is at most half the
+  server's keep-alive. Taking the retry out fails two of them, taking the server's timer
+  out fails one.
+- The long-run test, thirty minutes without a restart under the CI job's limits: passed,
+  25,427 requests, none failed.
+
+Not run here: the browser tests and the bundled PostgreSQL (its download is refused in this
+session); CI runs both.
+
+**For the owner.**
+1. **Run the 24 hours again** on the same machine with this build: no environment variable
+   this time. Memory should stay flat by itself, and the 16 should be gone; if any remain,
+   `failures.txt` now holds the cause.
+2. **Long work still occupies a thread.** With the guard a backup or export holds up only
+   itself; four at once would still fill the server. Moving that work off the request
+   threads is the proper further step; say if you want it.
+3. Windows: neither the memory rise nor the freeze has been measured there. The freeze
+   guard runs on every system; the allocator cap is for Linux only.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

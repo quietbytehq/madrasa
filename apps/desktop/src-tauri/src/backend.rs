@@ -67,6 +67,9 @@ impl Backend {
                     }
                 };
                 rt.block_on(async move {
+                    // One request's long work (an export, a backup) must not hold up every
+                    // other request and every client PC (ADR 0013).
+                    let _attended = madrasa_runtime::keep_attended();
                     match run(config, shutdown_rx, &status_tx, &network_tx).await {
                         Ok(()) => tracing::info!("backend stopped"),
                         Err(e) => {

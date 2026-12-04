@@ -14,6 +14,7 @@ path = "src/bin/madrasa-nexus.rs"
 [dependencies]
 madrasa-core = { workspace = true }
 madrasa-db = { workspace = true }
+madrasa-runtime = { workspace = true }
 # Only for `madrasa-nexus demo-network`: generated schools for trying the hub out.
 madrasa-demo-data = { workspace = true }
 anyhow = { workspace = true }

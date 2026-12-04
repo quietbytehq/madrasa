@@ -6,6 +6,8 @@
 //! - `NEXUS_PUBLIC_URL` the address schools use, shown in invitations
 //! - `NEXUS_SETUP_TOKEN` one-time token for first-run setup (generated and printed if unset)
 //! - `RUST_LOG` tracing filter, default `info`
+//! - `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` (Linux) when set, the hub leaves that
+//!   setting of the allocator alone instead of bounding it itself (ADR 0012)
 //!
 //! `madrasa-nexus healthcheck` exits 0 when the local hub answers `/health` (used by the
 //! container health check).
@@ -18,8 +20,17 @@
 
 use madrasa_nexus::{server, store, Config, HubState};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // First of all, before any other thread exists: the allocator's memory is bounded
+    // (ADR 0012). Only then the runtime and its worker threads.
+    let memory = madrasa_runtime::memory::bound();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(memory))
+}
+
+async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         let port = std::env::var("PORT")
             .ok()
@@ -41,6 +52,10 @@ async fn main() -> anyhow::Result<()> {
         // Container logs are read as plain text: colour codes only when a person is watching.
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
+    tracing::info!("memory: {memory}");
+    // One request's long work (a large report) must not hold up every other request
+    // (ADR 0013). Kept until the hub stops.
+    let _attended = madrasa_runtime::keep_attended();
 
     let config = Config::from_env()?;
     // sqlx's errors can quote the URL; say what failed without it.

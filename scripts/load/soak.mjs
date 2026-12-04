@@ -18,7 +18,12 @@
 //   - nothing is left waiting in a client's queue at the end.
 //
 // Environment: SOAK_BIN (madrasa-server), SOAK_WORK (folder), SOAK_MINUTES, SOAK_USERS,
-// SOAK_DATABASE_URL (optional: an outside PostgreSQL instead of the bundled one).
+// SOAK_DATABASE_URL (optional: an outside PostgreSQL instead of the bundled one),
+// SOAK_RESTARTS (how often the school server is restarted, default 3; 0 for a run that
+// watches memory over one unbroken stretch), SOAK_MEMORY_MB_PER_HOUR (fail when the
+// server's memory, after its warm-up, rises faster than this), SOAK_MAX_ALLOCATOR_HEAPS
+// (fail when the server's allocator has made more heaps than this: its arenas are then not
+// capped), SOAK_PORT_BASE (first of the four ports used, default 47912).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,11 +35,19 @@ const MINUTES = Number(process.env.SOAK_MINUTES ?? 480);
 const USERS = Number(process.env.SOAK_USERS ?? 6);
 const OUTSIDE_DB = process.env.SOAK_DATABASE_URL || "";
 const PASSWORD = "soak-password-1";
-const API_PORT = 47912;
-const LAN_PORT = 47913;
-const PROXY_PORTS = [47914, 47915];
+const RESTARTS = Number(process.env.SOAK_RESTARTS ?? 3);
+/** MB an hour the server's memory may rise after its warm-up; null: not judged this way. */
+const TREND_LIMIT = process.env.SOAK_MEMORY_MB_PER_HOUR ? Number(process.env.SOAK_MEMORY_MB_PER_HOUR) : null;
+/** The most allocator heaps the server may have (ADR 0012: the cap is in force); null: not judged. */
+const HEAPS_LIMIT = process.env.SOAK_MAX_ALLOCATOR_HEAPS ? Number(process.env.SOAK_MAX_ALLOCATOR_HEAPS) : null;
+/** The trend is only judged over a stretch at least this long: less says nothing. */
+const TREND_MIN_MINUTES = 15;
+const PORT_BASE = Number(process.env.SOAK_PORT_BASE ?? 47912);
+const API_PORT = PORT_BASE;
+const LAN_PORT = PORT_BASE + 1;
+const PROXY_PORTS = [PORT_BASE + 2, PORT_BASE + 3];
 const SCHOOL = `http://127.0.0.1:${API_PORT}`;
-const SAMPLE_EVERY = MINUTES >= 30 ? 60_000 : 10_000;
+const SAMPLE_EVERY = MINUTES >= 120 ? 60_000 : MINUTES >= 20 ? 15_000 : 10_000;
 // A change sent just as a machine goes down, or just after it comes back, may fail: that is
 // the disconnection being simulated, not a fault.
 const GRACE = 20_000;
@@ -184,6 +197,26 @@ function kb(pid, key) {
     return 0;
   }
 }
+/**
+ * How many heaps the C library's allocator has made in a process, seen from outside: the
+ * main one and every other, which it places on a 64 MB boundary (glibc, 64-bit). A server
+ * whose allocator is capped at two arenas (ADR 0012) has a handful; one without the cap has
+ * one or more for every thread that ever allocated. 0 where this cannot be read.
+ */
+function allocatorHeaps(pid) {
+  try {
+    let heaps = 0;
+    for (const line of readFileSync(`/proc/${pid}/maps`, "utf8").split("\n")) {
+      const m = /^([0-9a-f]+)-[0-9a-f]+ (\S+) \S+ \S+ \S+\s*(.*)$/.exec(line);
+      if (!m) continue;
+      if (m[3] === "[heap]") heaps += 1;
+      else if (m[3] === "" && m[2].startsWith("rw") && BigInt(`0x${m[1]}`) % 0x4000000n === 0n) heaps += 1;
+    }
+    return heaps;
+  } catch {
+    return 0;
+  }
+}
 const openFiles = (pid) => {
   try {
     return readdirSync(`/proc/${pid}/fd`).length;
@@ -221,7 +254,8 @@ async function call(base, machines, pathname, { method = "GET", body, token, raw
       if (res.status === 202 && answer?.queued) stats.queued += 1;
       return answer;
     }
-    throw new Error(`${res.status} ${bytes.toString("utf8").slice(0, 200)}`);
+    // Long enough to hold a refusal's details (the cause of a failed send is at its end).
+    throw new Error(`${res.status} ${bytes.toString("utf8").slice(0, 700)}`);
   } catch (e) {
     if (abortAfter !== undefined && controller.signal.aborted) {
       stats.dropped += 1;
@@ -351,6 +385,7 @@ function sample() {
     t: Date.now(),
     uptime: server.starts,
     serverKb: kb(pid, "Pss"),
+    heaps: allocatorHeaps(pid),
     files: openFiles(pid),
     dbProcesses: db.length,
     dbKb: db.reduce((sum, p) => sum + kb(p.pid, "Pss"), 0),
@@ -358,7 +393,7 @@ function sample() {
     failures: stats.failures.length,
   };
   samples.push(row);
-  note(csv, `${new Date(row.t).toISOString()},${row.uptime},${row.serverKb},${row.files},${row.dbProcesses},${row.dbKb},${row.requests},${row.failures}\n`);
+  note(csv, `${new Date(row.t).toISOString()},${row.uptime},${row.serverKb},${row.files},${row.dbProcesses},${row.dbKb},${row.requests},${row.failures},${row.heaps}\n`);
 }
 
 const stops = [];
@@ -405,9 +440,22 @@ function slopePerHour(rows, key) {
   return den === 0 ? 0 : num / den;
 }
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
+/**
+ * The trend per hour as the median of the slopes between every two samples (Theil-Sen).
+ * A backup or an export lifts memory for a moment; a straight line fitted through the
+ * samples is pulled about by where those moments fall, the median slope is not.
+ */
+function steadySlopePerHour(rows, key) {
+  if (rows.length < 5) return null;
+  const slopes = [];
+  for (let i = 0; i < rows.length; i++)
+    for (let j = i + 1; j < rows.length; j++)
+      if (rows[j].t > rows[i].t) slopes.push(((rows[j][key] - rows[i][key]) / (rows[j].t - rows[i].t)) * 3_600_000);
+  return median(slopes);
+}
 
 async function main() {
-  writeFileSync(csv, "time,uptime,server_pss_kb,server_open_files,db_processes,db_pss_kb,requests,failures\n");
+  writeFileSync(csv, "time,uptime,server_pss_kb,server_open_files,db_processes,db_pss_kb,requests,failures,server_allocator_heaps\n");
   log(`long-run test: ${MINUTES} minutes, ${USERS} people at a time, ${OUTSIDE_DB ? "an outside database" : "the bundled database"}`);
   await startServer();
   const setup = await fetch(`${SCHOOL}/api/v1/setup/demo`, {
@@ -439,8 +487,12 @@ async function main() {
   const sampler = setInterval(sample, SAMPLE_EVERY);
   const background = [clientsComeAndGo(), housekeeping(adminToken), ...Array.from({ length: USERS }, worker)];
 
-  // The school server is restarted three times, evenly spread; the second is a power cut.
-  const plan = [0.25, 0.5, 0.75].map((f, i) => ({ at: Date.now() + f * MINUTES * 60_000, signal: i === 1 ? "SIGKILL" : "SIGTERM" }));
+  // The school server is restarted a few times (three unless told otherwise), evenly
+  // spread; the second is a power cut.
+  const plan = Array.from({ length: RESTARTS }, (_, i) => ({
+    at: Date.now() + ((i + 1) / (RESTARTS + 1)) * MINUTES * 60_000,
+    signal: i === 1 ? "SIGKILL" : "SIGTERM",
+  }));
   let lastNote = Date.now();
   while (Date.now() < end) {
     await sleep(1000);
@@ -486,7 +538,7 @@ async function main() {
   lines.push(`# Long-run test`, "");
   lines.push(`- Ran for ${MINUTES} minutes with ${USERS} people at a time, half of them through ${proxies.length} client PCs; ${OUTSIDE_DB ? "outside PostgreSQL" : "bundled PostgreSQL"}.`);
   lines.push(`- ${stats.visits} visits, ${stats.requests} requests. ${stats.away} were sent to a machine that was switched off at that moment, ${stats.dropped} were closed by the person half-way, ${stats.queued} changes were kept by a client and sent later.`);
-  lines.push(`- Client PCs were switched off and on ${proxies.reduce((n, m) => n + m.starts - 1, 0)} times. The school server was restarted ${stops.length - 1} times (one power cut).`);
+  lines.push(`- Client PCs were switched off and on ${proxies.reduce((n, m) => n + m.starts - 1, 0)} times. The school server was restarted ${stops.length - 1} times${stops.some((s) => s.signal === "SIGKILL") ? " (one power cut)" : ""}.`);
   lines.push(`- Backups made and checked: ${housekept.backups}; "Export everything" downloaded: ${housekept.exports}. Last backup check: ${status?.check ?? "none"}.`);
   lines.push("");
   lines.push(`**Requests that failed while every machine involved was up: ${stats.failures.length}**`);
@@ -510,19 +562,36 @@ async function main() {
     const mid = median(values);
     const fmt = (v) => `${(v / scale).toFixed(scale === 1 ? 0 : 1)} ${unit}`;
     // A trend over a few minutes says nothing (the first backup alone doubles the memory).
-    const trend = slope === null || MINUTES < 30 ? "too short to say" : `${slope >= 0 ? "+" : ""}${fmt(slope)}`;
+    const trend = slope === null || (MINUTES < 30 && TREND_LIMIT === null) ? "too short to say" : `${slope >= 0 ? "+" : ""}${fmt(slope)}`;
     lines.push(`| ${label} | ${fmt(values[0])} | ${fmt(mid)} | ${fmt(values.at(-1))} | ${trend} |`);
     if (slope === null || allowedShare === null) return;
     const growth = slope * hours;
     if (MINUTES >= 30 && growth > Math.max(mid * allowedShare, allowedAbs)) problems.push(`${label} grew by about ${fmt(growth)} over ${hours.toFixed(1)} h`);
+    // The rule for a short run (CI): the rise itself, in MB an hour, against a limit that
+    // sits between what a server with a bounded allocator does and what one without does.
+    if (key === "serverKb" && TREND_LIMIT !== null) {
+      if (hours * 60 < TREND_MIN_MINUTES) problems.push(`the memory trend could not be judged: the longest stretch after warm-up was ${(hours * 60).toFixed(0)} minutes, ${TREND_MIN_MINUTES} are needed (run longer, or with SOAK_RESTARTS=0)`);
+      else {
+        const steadyTrend = steadySlopePerHour(steady, key) / 1024;
+        trendLine = `Memory trend after warm-up (median slope, which a backup's moment does not pull about): ${steadyTrend >= 0 ? "+" : ""}${steadyTrend.toFixed(1)} MB an hour over ${(hours * 60).toFixed(0)} minutes; the limit is ${TREND_LIMIT} MB an hour.`;
+        if (steadyTrend > TREND_LIMIT) problems.push(`${label} rose by ${steadyTrend.toFixed(1)} MB an hour (limit ${TREND_LIMIT})`);
+      }
+    }
   };
+  let trendLine = null;
   judge("serverKb", "School server memory", "MB", 1024, 0.2, 30 * 1024);
+  if (trendLine) lines.push("", trendLine);
+  const mostHeaps = samples.reduce((most, s) => Math.max(most, s.heaps ?? 0), 0);
+  if (mostHeaps > 0) {
+    lines.push("", `Allocator heaps of the school server, at most: ${mostHeaps}${HEAPS_LIMIT === null ? "" : ` (the limit is ${HEAPS_LIMIT})`}.`);
+    if (HEAPS_LIMIT !== null && mostHeaps > HEAPS_LIMIT) problems.push(`the school server's allocator made ${mostHeaps} heaps (limit ${HEAPS_LIMIT}): its arenas are not capped (ADR 0012)`);
+  } else if (HEAPS_LIMIT !== null) problems.push("the school server's allocator heaps could not be counted");
   judge("files", "School server open files", "", 1, 0.2, 20);
   if (!OUTSIDE_DB) {
     judge("dbProcesses", "Database processes", "", 1, 0.2, 4);
     judge("dbKb", "Database memory", "MB", 1024, null, null);
   }
-  if (MINUTES < 30) lines.push("", "_The run was shorter than 30 minutes: growth is not judged._");
+  if (MINUTES < 30 && TREND_LIMIT === null) lines.push("", "_The run was shorter than 30 minutes: growth is not judged._");
 
   lines.push("", `## Stops of the school server`, "");
   for (const s of stops) {

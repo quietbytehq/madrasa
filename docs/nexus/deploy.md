@@ -288,6 +288,13 @@ or one that may have leaked): that signs the user out everywhere and clears a lo
 user should then change it to one only they know. Disable accounts that are no longer
 needed.
 
+**Memory.** When it starts, the hub caps its allocator's memory pools at two and has large
+blocks (4 MB and more, such as a password check's) handed back to the system as soon as
+they are freed, which is what keeps the memory of a server that runs for weeks flat
+(docs/adr/0012-bounded-allocator.md); its first log line says so. Setting
+`MALLOC_ARENA_MAX` or `MALLOC_MMAP_THRESHOLD_` in the container's environment overrides
+the one or the other; there is normally no reason to.
+
 **Watching it.** `GET /api/nexus/v1/health` answers `200` when the hub and its database are
 well. The Schools page shows when each school last synced; a school that has been silent
 for days deserves a call. The Activity log shows everything done at the hub.
