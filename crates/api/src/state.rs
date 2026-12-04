@@ -46,6 +46,9 @@ pub const VERSION: &str = match option_env!("MADRASA_RELEASE") {
 pub struct AppState {
     pub pool: PgPool,
     pub hlc: Arc<Hlc>,
+    /// When this server started, by the database's clock. A change still marked "running"
+    /// from before then was cut short by the stop of an earlier server (offline/idempotency.rs).
+    pub started: chrono::DateTime<chrono::Utc>,
     edition: Arc<RwLock<Edition>>,
     profile: Arc<RwLock<SchoolProfile>>,
     pub lockout: LockoutPolicy,
@@ -77,8 +80,10 @@ impl AppState {
         if let Err(e) = crate::offline::idempotency::prune(&pool).await {
             tracing::warn!(error = %e, "could not drop old idempotency keys");
         }
+        let started = sqlx::query_scalar("SELECT now()").fetch_one(&pool).await?;
         Ok(Self {
             pool,
+            started,
             hlc: Arc::new(Hlc::new(node)),
             edition: Arc::new(RwLock::new(edition)),
             profile: Arc::new(RwLock::new(profile)),

@@ -2630,8 +2630,10 @@ request with the header (a UUID) from a signed-in user claims the key in `idempo
 (migration 0030), runs to the end in its own task (a dropped connection cannot cut it short),
 and its answer is kept. A repeat gets the kept answer with `Idempotent-Replay: true`. The same
 key with a different method, path, body or user: `422 idempotency_key_reused`. Still running:
-`409 idempotency_in_progress`; running for over ten minutes (server stopped mid-way):
-`409 idempotency_unknown`. 5xx answers are forgotten so the change can be retried. Keys older
+`409 idempotency_in_progress`; left running by a server that has since been stopped (the key
+is older than this server's start, `AppState::started`), or running for over ten minutes:
+`409 idempotency_unknown`. The restarted server says so at once because a client holds its
+whole queue behind a change that is "in progress". 5xx answers are forgotten so the change can be retried. Keys older
 than 30 days are dropped at start-up. The proxy puts a key on every change from the first
 attempt, so a change whose answer was lost is queued under the same key.
 

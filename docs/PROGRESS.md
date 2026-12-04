@@ -2675,7 +2675,7 @@ idle for 100 s was still answered). Looking further found what most likely did i
 
 **Tests.** Run here on the change as committed: `cargo fmt --check`; clippy with
 warnings as errors over the workspace and over the desktop shell, with the Rust this
-machine had (1.97) and with CI's (1.100.1); the whole Rust suite against PostgreSQL 16, 597
+machine had (1.97) and with CI's (1.100.1); the whole Rust suite against PostgreSQL 16, 599
 tests passed, none failed (one ignored as before, the timing test of a full year of data),
 and the desktop shell's 6. New among them:
 - `crates/runtime/tests/arenas.rs`, a program of its own because the bounds must be set
@@ -2699,9 +2699,8 @@ and the desktop shell's 6. New among them:
 Not run here: the browser tests and the bundled PostgreSQL (its download is refused in this
 session); CI runs both.
 
-**Two advisories published while this was in work** (the *Dependency audit* job turned red
-on the first push; neither is from this change, both are fixed in it rather than set
-aside):
+**Advisories published while this was in work** (the *Dependency audit* job turned red on
+the first push; none is from this change, all are fixed in it rather than set aside):
 - `calamine` 0.38, the reader of imported spreadsheets: crafted `.xls`, `.xlsb` or `.ods`
   files could crash it or make it take unbounded memory (RUSTSEC-2026-0628, high). Now
   0.39.0. It reads what a user uploads, so this one matters to a school.
@@ -2713,7 +2712,6 @@ aside):
   expected values checked against OpenSSL), which is what says a backup or deposit written
   before the upgrade still opens after it; the existing backup and escrow tests pass (the
   upgrade test from 0.4.1 runs in CI).
-
 - Two packages used only while developing (not shipped): `cross-spawn` 7.0.6 under ESLint
   (command injection on Windows, critical) and `ws` 8.22.0 under jsdom (memory exhaustion,
   high). The lockfile now has 7.1.2 and 8.23.1; `pnpm audit --audit-level high` passes,
@@ -2722,6 +2720,31 @@ aside):
 Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
 a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
 both accept. The Android build failed once on Maven Central answering "too many requests".
+
+**Two jobs that each failed once while this was in work, and what was behind them.**
+Neither comes from this change; both had been waiting in `main` for their turn.
+- *Reliability*, once in six runs: "client 1 still had 51 changes waiting". **A real
+  fault, in the product.** A change that is being saved when the server is cut off leaves its key marked
+  "running". The restarted server answered the client's next attempt "still being saved,
+  try again shortly" for ten minutes before admitting it did not know, and a client PC
+  sends its changes strictly in order: everything entered on that PC in those ten minutes
+  waited behind the one change. The test cuts the server off under load, so now and then
+  a change is in flight at that instant. Now the restarted server knows when it started
+  (`AppState::started`, by the database's clock) and says "unknown, check whether it was saved" at the first attempt for
+  any key older than that; the client lists that one change for a person and sends the
+  rest. Reproduced before the fix in a test (`crates/api/tests/offline.rs`,
+  `a_change_cut_short_by_a_server_stop_is_told_apart_at_once_after_the_restart`: it failed
+  with "idempotency_in_progress", it passes now); a second new test there holds the server
+  to the other half of the promise, that a change whose caller went away still finishes
+  and its answer is kept (that one passed before and after). That this is what happened in
+  the failed CI run is an inference: the run's logs could not be fetched from here. So the
+  long-run test now prints what holds a queue that did not empty (the first change in
+  line, how often it was tried, the server's last answer) and which changes a client
+  listed for a person.
+- *GUI tests*, once: the parent app's results screen showed "Mathematics Absent" for the
+  first demo pupil, and the test wanted marks there. The demo school marks about 2% of
+  papers absent, so now and then that paper is one of them. It now accepts either for
+  Mathematics and asks for marks in the total row.
 
 **For the owner.**
 1. **Run the 24 hours again** on the same machine with this build: no environment variable

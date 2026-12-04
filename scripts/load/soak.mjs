@@ -510,11 +510,17 @@ async function main() {
   await Promise.allSettled(background);
   for (const m of proxies) if (!m.up) await startProxy(m);
   const waiting = [];
+  /** For a client whose queue did not empty: what holds it up, in the queue's own words. */
+  const held = [];
+  /** Changes a client gave up on and listed for a person to look at (the server refused them). */
+  const refused = [];
   for (const m of proxies) {
     let left = null;
+    let status = null;
     for (let i = 0; i < 120; i++) {
       try {
-        left = (await (await fetch(`${m.base}/__madrasa/outbox/status`)).json()).waiting;
+        status = await (await fetch(`${m.base}/__madrasa/outbox/status`)).json();
+        left = status.waiting;
       } catch {
         left = null;
       }
@@ -522,6 +528,13 @@ async function main() {
       await sleep(1000);
     }
     waiting.push(left);
+    refused.push((status?.failed ?? []).map((f) => `${f.method ?? ""} ${f.path ?? ""}: ${f.code ?? f.status ?? ""}`.trim()));
+    const first = left ? status?.items?.[0] : null;
+    held.push(
+      first
+        ? `link ${status.link}${status.needs_sign_in ? ", waits for its person to sign in again" : ""}; first in line: ${first.method} ${first.path}, queued ${first.queued_at}, tried ${first.attempts} times, last answer: ${String(first.last_error ?? "none").slice(0, 300)}`
+        : null,
+    );
   }
   const final = await adminToken();
   const status = final ? await call(SCHOOL, [server], "/backup/status", { token: final }) : null;
@@ -608,7 +621,12 @@ async function main() {
   lines.push("", `## Client queues at the end`, "");
   waiting.forEach((w, i) => {
     lines.push(`- client ${i + 1}: ${w === null ? "did not answer" : `${w} waiting`}`);
-    if (w !== 0) problems.push(`client ${i + 1} still had ${w ?? "an unknown number of"} changes waiting`);
+    if (w !== 0) problems.push(`client ${i + 1} still had ${w ?? "an unknown number of"} changes waiting${held[i] ? ` (${held[i]})` : ""}`);
+  });
+  // Not a fault of the run: a change that was being saved when the server was cut off
+  // cannot be told saved from unsaved, and the client lists it for a person to check.
+  refused.forEach((r, i) => {
+    if (r.length) lines.push(`- client ${i + 1} listed ${r.length} change${r.length === 1 ? "" : "s"} for a person to look at: ${r.slice(0, 5).join("; ")}`);
   });
   if (leftover.length) problems.push(`${leftover.length} server or client processes did not stop when told to (pids ${leftover.join(", ")})`);
   if (status && status.check === "failed") problems.push(`the last backup failed its check: ${status.check_message}`);

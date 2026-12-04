@@ -953,3 +953,163 @@ async fn a_change_queued_under_an_expired_session_waits_for_the_same_person_to_s
     let _ = admin;
     net.finish().await;
 }
+
+/// A change with a key, sent straight to a server; the caller waits at most `patience`.
+async fn keyed_student(
+    base: &str,
+    token: &str,
+    key: &str,
+    section: &Value,
+    patience: Duration,
+) -> Result<reqwest::Response, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(patience)
+        .build()
+        .unwrap()
+        .post(format!("{base}/api/v1/students"))
+        .bearer_auth(token)
+        .header("idempotency-key", key)
+        .json(&json!({ "full_name": "Kept Answer", "father_name": "F", "date_of_birth": "2015-03-03", "gender": "female", "admission_date": "2026-04-01", "section_id": section }))
+        .send()
+        .await
+}
+
+/// Hold the students table so that a change to it cannot finish until this is let go.
+async fn hold_students(net: &Net) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut held = net.state.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE students IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    held
+}
+
+/// The caller gives up half way (its PC was switched off, its connection dropped): the
+/// change still runs to the end, and its answer is kept for the next attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_to_a_change_is_kept_when_its_caller_has_gone_away() {
+    let Some(net) = Net::start().await else {
+        return;
+    };
+    let (admin, _, section, _) = small_school(&net).await;
+    let key = uuid::Uuid::now_v7().to_string();
+
+    let held = hold_students(&net).await;
+    let gone = keyed_student(
+        &net.other,
+        &admin,
+        &key,
+        &section,
+        Duration::from_millis(400),
+    )
+    .await;
+    assert!(gone.is_err(), "the caller should have given up waiting");
+    // The server has noticed that nobody is listening; only now can the change finish.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    held.rollback().await.unwrap();
+
+    let mut answer = None;
+    for _ in 0..50 {
+        let r = keyed_student(&net.other, &admin, &key, &section, Duration::from_secs(10))
+            .await
+            .unwrap();
+        if r.status() != 409 {
+            answer = Some(r);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let answer = answer.expect("the change stayed \"still being saved\" after it had finished");
+    assert_eq!(answer.status(), 201);
+    assert_eq!(answer.headers().get("idempotent-replay").unwrap(), "true");
+    assert_eq!(
+        net.count("SELECT count(*) FROM students WHERE full_name = 'Kept Answer'")
+            .await,
+        1
+    );
+    net.finish().await;
+}
+
+/// The server stops in the middle of a change (a power cut) and starts again. The change's
+/// key was left "still being saved" by a server that no longer exists, so nothing can be
+/// saving it: the restarted server says at once that it does not know what became of it,
+/// instead of "try again shortly" for ten minutes with the client's queue held up behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_cut_short_by_a_server_stop_is_told_apart_at_once_after_the_restart() {
+    let Some(net) = Net::start().await else {
+        return;
+    };
+    let (admin, _, section, _) = small_school(&net).await;
+    let key = uuid::Uuid::now_v7().to_string();
+
+    // The change starts and does not finish: the table stays held for the whole test, which
+    // is as far as the server that started it ever gets.
+    let held = hold_students(&net).await;
+    let cut = keyed_student(
+        &net.other,
+        &admin,
+        &key,
+        &section,
+        Duration::from_millis(400),
+    )
+    .await;
+    assert!(cut.is_err());
+
+    // While that server is still running it cannot know better: the change may yet finish.
+    let same_server = keyed_student(&net.other, &admin, &key, &section, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(same_server.status(), 409);
+    let body: Value = same_server.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "idempotency_in_progress", "{body}");
+
+    // The server starts again on the same database.
+    let restarted = AppState::new(net.state.pool.clone()).await.unwrap();
+    let (stop, _) = broadcast::channel::<()>(2);
+    let mut rx = stop.subscribe();
+    let (addr, fut) = server::bind("127.0.0.1:0".parse().unwrap(), restarted, async move {
+        let _ = rx.recv().await;
+    })
+    .await
+    .unwrap();
+    tokio::spawn(fut);
+    let after = keyed_student(
+        &format!("http://{addr}"),
+        &admin,
+        &key,
+        &section,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after.status(), 409);
+    let body: Value = after.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "idempotency_unknown", "{body}");
+
+    // A change the restarted server itself is saving is still "in progress" there.
+    let own = uuid::Uuid::now_v7().to_string();
+    let cut = keyed_student(
+        &format!("http://{addr}"),
+        &admin,
+        &own,
+        &section,
+        Duration::from_millis(400),
+    )
+    .await;
+    assert!(cut.is_err());
+    let again = keyed_student(
+        &format!("http://{addr}"),
+        &admin,
+        &own,
+        &section,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    let body: Value = again.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "idempotency_in_progress", "{body}");
+
+    held.rollback().await.unwrap();
+    let _ = stop.send(());
+    net.finish().await;
+}

@@ -886,6 +886,11 @@ Two more changes of the same kind came out of a 24-hour test of the school serve
   connections to the server, and it now tries once more when a request never left the PC.
   We could not make the 16 refusals themselves happen again, so we cannot promise they are
   gone.
+- **After a power cut on the server.** A change that was being saved at the instant the
+  server lost power cannot be told saved from unsaved. The client PC that sent it used to
+  hold everything else it had to send for ten minutes before saying so. Now it says so as
+  soon as the server is back: that one change appears under "could not be sent" with the
+  advice to check whether it was saved, and the rest goes through.
 
 117. **Work on a client PC while the server is busy.** On the server PC start *Export
      everything* (Backup page) or *Back up now*, and at the same moment keep working on a
