@@ -434,6 +434,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+      # The Android build fetches Gradle itself and some hundreds of libraries. Fetched
+      # afresh on every run, they made Maven Central refuse the runner now and then
+      # ("429 Too Many Requests"), and the job failed with nothing wrong in the code.
+      - name: Keep Gradle and its libraries between runs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/parent/package.json', 'apps/parent/src-tauri/Cargo.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
       - name: Build the APK
         run: scripts/build-parent-apk.sh

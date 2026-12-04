@@ -2719,7 +2719,13 @@ the first push; none is from this change, all are fixed in it rather than set as
 
 Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
 a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
-both accept. The Android build failed once on Maven Central answering "too many requests".
+both accept. The Android build failed twice on Maven Central answering "too many
+requests" (429) while Gradle fetched its libraries: nothing in the code, but not chance
+either. The job downloaded Gradle and some hundreds of libraries afresh on every run. CI
+now keeps them between runs (`actions/cache` on `~/.gradle`), so a run asks Maven Central
+for nothing unless the libraries changed. Not yet seen to help: the first run after this
+still downloads everything. The Release workflow builds the package the same way without
+the cache, on purpose: a release is built from nothing.
 
 **Two jobs that each failed once while this was in work, and what was behind them.**
 Neither comes from this change; both had been waiting in `main` for their turn.
@@ -2769,7 +2775,8 @@ run came 14 or more apart. The straight-line trend is still printed, no longer j
 A half-hour run here under the job's settings with the new rule: passed; 25,227 requests,
 none failed; memory +1.9 MB an hour; open files at rest 22, 22 and 23 in the three thirds,
 while the straight line through all samples read +56 an hour, 22 files over the stretch,
-which the old rule would have failed.
+which the old rule would have failed. (A ninth CI run, on the commit before this fix,
+failed the old check the same way: +71 files an hour, memory +1.4 MB an hour, 2 heaps.)
 
 **For the owner.**
 1. **Run the 24 hours again** on the same machine with this build: no environment variable
