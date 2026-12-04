@@ -2714,6 +2714,11 @@ aside):
   before the upgrade still opens after it; the existing backup and escrow tests pass (the
   upgrade test from 0.4.1 runs in CI).
 
+- Two packages used only while developing (not shipped): `cross-spawn` 7.0.6 under ESLint
+  (command injection on Windows, critical) and `ws` 8.22.0 under jsdom (memory exhaustion,
+  high). The lockfile now has 7.1.2 and 8.23.1; `pnpm audit --audit-level high` passes,
+  and lint, the type check and the 331 front-end unit tests pass with them.
+
 Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
 a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
 both accept. The Android build failed once on Maven Central answering "too many requests".
