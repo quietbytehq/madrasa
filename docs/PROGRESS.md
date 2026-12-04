@@ -2711,8 +2711,8 @@ aside):
   randomness itself (`EphemeralSecret::random()`); nothing else changed in our code. A new
   test holds the key exchange to the standard's own example (RFC 7748, section 6.1; the
   expected values checked against OpenSSL), which is what says a backup or deposit written
-  before the upgrade still opens after it; the existing backup, escrow and upgrade tests
-  pass.
+  before the upgrade still opens after it; the existing backup and escrow tests pass (the
+  upgrade test from 0.4.1 runs in CI).
 
 Also from the first push: CI's Rust (1.100.1) is newer than this machine's was and refuses
 a call one of the new tests used (`fetch_update`, renamed); replaced by a few lines that
