@@ -2746,6 +2746,31 @@ Neither comes from this change; both had been waiting in `main` for their turn.
   papers absent, so now and then that paper is one of them. It now accepts either for
   Mathematics and asks for marks in the total row.
 
+**The new *Memory* job failed once in its first eight runs, and not on memory.** Memory
+and heaps were within their limits in all eight (-5.3, +1.3, +4.5, +7.9, +9.2, +16.8, +22.8
+and +24.5 MB an hour against 40; 2 heaps, 1 in one run). What failed was a check the long-run test already
+had and no half-hour run in CI had ever reached: "School server open files grew by about
+29". **A fault of the test, made visible by this change.** It fitted a straight line
+through the number of files the server had open at each sample. Watched on a running
+server, second by second: its sockets stay at about 20, and everything above that is
+"Export everything" at work, which writes each sheet to a temporary file (71 of them) and
+lets them go when the workbook is built, two or three seconds later. So the number moves
+between 20 and 300 within a minute, and over 24 minutes the line shows where the exports
+fell: the eight CI runs gave "trends" of -50,
+-21, -11, +21, +26, +27, +45 and +73 files an hour, and seven half-hour runs here from -30
+to +136. The rule allowed about 20 files of growth over the stretch;
+two of the fifteen runs were over it.
+Open files are now judged with the server at rest: a descriptor that leaked is still open
+when no export is at work, so the fewest open in the last third of the stretch are held
+against the fewest in the first, and may be 10 more. In the eleven runs kept here the
+server rested at 21 to 25 files in every third, never 4 apart within a run; with one
+descriptor a minute added to those samples as a leak would, the thirds of every half-hour
+run came 14 or more apart. The straight-line trend is still printed, no longer judged.
+A half-hour run here under the job's settings with the new rule: passed; 25,227 requests,
+none failed; memory +1.9 MB an hour; open files at rest 22, 22 and 23 in the three thirds,
+while the straight line through all samples read +56 an hour, 22 files over the stretch,
+which the old rule would have failed.
+
 **For the owner.**
 1. **Run the 24 hours again** on the same machine with this build: no environment variable
    this time. Memory should stay flat by itself, and the 16 should be gone; if any remain,

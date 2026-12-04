@@ -12,7 +12,8 @@
 //
 // What is checked:
 //   - no request fails while the server it was sent to is up;
-//   - the server's memory, open files and the number of database processes do not grow;
+//   - the server's memory and the number of database processes do not grow, and it has no
+//     more files open at rest at the end than at the start;
 //   - after every stop of the server no database process is left behind (bundled
 //     PostgreSQL only; with an outside database this cannot happen and is not checked);
 //   - nothing is left waiting in a client's queue at the end.
@@ -42,6 +43,10 @@ const TREND_LIMIT = process.env.SOAK_MEMORY_MB_PER_HOUR ? Number(process.env.SOA
 const HEAPS_LIMIT = process.env.SOAK_MAX_ALLOCATOR_HEAPS ? Number(process.env.SOAK_MAX_ALLOCATOR_HEAPS) : null;
 /** The trend is only judged over a stretch at least this long: less says nothing. */
 const TREND_MIN_MINUTES = 15;
+// How many more files the server may have open at rest at the end of a stretch than at
+// its start. At rest it held 21 to 25 in every third of eleven runs, never 4 apart within
+// a run; one descriptor leaked a minute makes the thirds of a half-hour run 14 or more apart.
+const FILES_AT_REST_MAY_RISE = 10;
 const PORT_BASE = Number(process.env.SOAK_PORT_BASE ?? 47912);
 const API_PORT = PORT_BASE;
 const LAN_PORT = PORT_BASE + 1;
@@ -454,6 +459,18 @@ function steadySlopePerHour(rows, key) {
   return median(slopes);
 }
 
+/**
+ * The lowest value in the first, the middle and the last third of the samples: the level
+ * something rests at between the moments of work. Null when a third would be too few
+ * samples to have caught a quiet moment.
+ */
+function restingLevels(rows, key) {
+  const third = Math.floor(rows.length / 3);
+  if (third < 8) return null;
+  const lowest = (part) => Math.min(...part.map((r) => r[key]));
+  return [lowest(rows.slice(0, third)), lowest(rows.slice(third, 2 * third)), lowest(rows.slice(2 * third))];
+}
+
 async function main() {
   writeFileSync(csv, "time,uptime,server_pss_kb,server_open_files,db_processes,db_pss_kb,requests,failures,server_allocator_heaps\n");
   log(`long-run test: ${MINUTES} minutes, ${USERS} people at a time, ${OUTSIDE_DB ? "an outside database" : "the bundled database"}`);
@@ -593,16 +610,28 @@ async function main() {
   };
   let trendLine = null;
   judge("serverKb", "School server memory", "MB", 1024, 0.2, 30 * 1024);
+  judge("files", "School server open files", "", 1, null, null);
+  if (!OUTSIDE_DB) {
+    judge("dbProcesses", "Database processes", "", 1, 0.2, 4);
+    judge("dbKb", "Database memory", "MB", 1024, null, null);
+  }
   if (trendLine) lines.push("", trendLine);
   const mostHeaps = samples.reduce((most, s) => Math.max(most, s.heaps ?? 0), 0);
   if (mostHeaps > 0) {
     lines.push("", `Allocator heaps of the school server, at most: ${mostHeaps}${HEAPS_LIMIT === null ? "" : ` (the limit is ${HEAPS_LIMIT})`}.`);
     if (HEAPS_LIMIT !== null && mostHeaps > HEAPS_LIMIT) problems.push(`the school server's allocator made ${mostHeaps} heaps (limit ${HEAPS_LIMIT}): its arenas are not capped (ADR 0012)`);
   } else if (HEAPS_LIMIT !== null) problems.push("the school server's allocator heaps could not be counted");
-  judge("files", "School server open files", "", 1, 0.2, 20);
-  if (!OUTSIDE_DB) {
-    judge("dbProcesses", "Database processes", "", 1, 0.2, 4);
-    judge("dbKb", "Database memory", "MB", 1024, null, null);
+  // Open files are judged with the server at rest, not by their trend. What is open at one
+  // instant is mostly "Export everything" at work: it writes each sheet to a temporary file
+  // (71 of them) and lets them go when the workbook is built, so the count moves between 20
+  // and 300 within a minute. A line fitted through that shows where the exports fell: eight
+  // half-hour runs in CI gave "trends" from -50 to +73 files an hour. A
+  // descriptor that leaked is still open when no export is at work, so the fewest open in
+  // the last third of the stretch are held against the fewest in the first.
+  const atRest = restingLevels(steady, "files");
+  if (atRest) {
+    lines.push("", `Open files with the school server at rest (the fewest in the first, the middle and the last third): ${atRest.join(", ")}.`);
+    if (MINUTES >= 30 && atRest[2] - atRest[0] > FILES_AT_REST_MAY_RISE) problems.push(`School server open files at rest rose from ${atRest[0]} to ${atRest[2]}`);
   }
   if (MINUTES < 30 && TREND_LIMIT === null) lines.push("", "_The run was shorter than 30 minutes: growth is not judged._");
 

@@ -116,6 +116,11 @@ school server under the long-run test without restarts, PostgreSQL outside the t
   server's allocator heaps from outside and fails above 8, which is what tells that the cap
   is in force in the real server; and a half-hour run (job *Memory*) fails if memory rises
   by more than 40 MB an hour after its warm-up, five times what a healthy run showed here.
+  On CI's machines the first eight runs of that job measured -5.3, +1.3, +4.5, +7.9, +9.2,
+  +16.8, +22.8 and +24.5 MB an hour, with 2 heaps (1 in one run): more scatter than here. In the one
+  run looked at closely, 19 of 30 samples caught one or two password checks in progress
+  (19 MB each), against one in five to two in five here; most likely the unoptimised
+  build's checks take longer on those machines.
   The trend is the median of the slopes between all pairs of samples, so that a sample that
   caught a password check or a backup in progress does not move it.
 - Not measured: Windows; the hub under load; a 24-hour run of the build that sets the

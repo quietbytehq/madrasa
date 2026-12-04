@@ -2752,14 +2752,15 @@ Everything overwritten is shown in the connection panel until the user clears it
 | Script | What it does | What it must show |
 | --- | --- | --- |
 | `scripts/load-test.sh` | A school of 5,040 students with three years of fees, attendance and marks (`scripts/load/seed.sql`), a release build, the real front end in a browser. | Each of the 23 main screens opens in under 1 s; vouchers for the whole school in under 60 s; a backup in under 2 min and its check passes; after 300 payments the day's lists open in under 1 s. Also reported: export time and size, memory at the peak. |
-| `scripts/soak-test.sh [minutes]` | A server with the bundled PostgreSQL used through the API by six people at a time, half through two client proxies that are switched off and on (half the time killed); abandoned downloads; a backup with its check and an export every quarter of an hour; three restarts of the server, one a power cut. Default 8 hours. | No request fails while every machine it went through was up; server memory, open files and database processes do not grow (judged from 30 minutes up); no database process is left after a stop; one database server after a power cut and restart; no change left waiting in a client. |
+| `scripts/soak-test.sh [minutes]` | A server with the bundled PostgreSQL used through the API by six people at a time, half through two client proxies that are switched off and on (half the time killed); abandoned downloads; a backup with its check and an export every quarter of an hour; three restarts of the server, one a power cut. Default 8 hours. | No request fails while every machine it went through was up; server memory and database processes do not grow, and the server has no more files open at rest at the end than at the start (judged from 30 minutes up); no database process is left after a stop; one database server after a power cut and restart; no change left waiting in a client. |
 | `scripts/upgrade-test.sh` | The 0.4.1 server (built from its tag) sets up the demo school and a person's work is added; this build then starts on the same database and data folder. | Every row of every table of the old database is still there with the same values (new columns and tables are fine; sign-ins end by design); the work reads back the same through the new API; the administrator's password signs in; a 0.4.1 backup is refused in words and changes nothing. |
 
 CI runs the upgrade test and six minutes of the long-run test on every push (job
 *Reliability*), and a second, longer run of the long-run test that watches memory (job
 *Memory*): thirty minutes without a restart, failed by a rise of more than 40 MB an hour
-after warm-up (a healthy server showed +6 to +8; this catches a gross leak, a slow one does
-not show in half an hour) or by more than 8 allocator heaps in the server (its arenas are
+after warm-up (a healthy server showed +4 to +8 on the development machine and -5 to +25
+on CI's, where more samples catch a password check in progress; this catches a gross leak,
+a slow one does not show in half an hour) or by more than 8 allocator heaps in the server (its arenas are
 then not capped: 2 or 3 with the cap, 17 without). The load test and a run of many hours are done by hand before a release
 (TESTING.md).
 
