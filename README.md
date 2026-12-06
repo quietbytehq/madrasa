@@ -14,6 +14,18 @@ fees and finance, teachers, reports and backups.
 Status: **alpha** (v0.6.1-alpha). Testers are trying it with made-up data; it is not yet
 ready for a school's real records. Every release tag ends in `-alpha`.
 
+## Screenshots
+
+| Dashboard | Students |
+|---|---|
+| ![Madrasa dashboard](docs/manual/screenshots/en/overview-dashboard.webp) | ![Students list](docs/manual/screenshots/en/students-list.webp) |
+| **Fees — vouchers** | **Attendance register** |
+| ![Fee vouchers](docs/manual/screenshots/en/fees-vouchers.webp) | ![Attendance register](docs/manual/screenshots/en/att-register.webp) |
+| **Exam results** | **Nexus hub — schools** |
+| ![Exam results](docs/manual/screenshots/en/exams-results.webp) | ![Nexus hub schools](docs/manual/screenshots/en/hub-schools.webp) |
+
+Many more screenshots are in the user manual (English and Urdu PDFs attached to every release).
+
 ## Download
 
 All builds are on the [releases page](https://github.com/quietbytehq/madrasa/releases)
