@@ -105,7 +105,7 @@ jobs:
           dpkg --compare-versions "$need" le 2.35
       - name: Upload installers (manual run)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-${{ matrix.os }}
           path: |
@@ -174,7 +174,7 @@ jobs:
           rm dist-apk/madrasa-parent-unsigned.apk
           mv dist-apk/SIGNING.txt "dist-apk/$APK_NAME-SIGNING.txt"
       - name: Upload the APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-parent-apk
           path: dist-apk/*
@@ -214,7 +214,7 @@ jobs:
       - name: Build both PDFs
         run: scripts/build-manual.sh dist-manual
       - name: Upload the manual
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-user-manual
           path: dist-manual/*.pdf
