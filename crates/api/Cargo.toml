@@ -40,7 +40,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 postgresql_embedded = { version = "0.22", default-features = false, features = ["bundled", "tls-rustls-ring", "tokio"], optional = true }
-dirs = "6"
+dirs = "7"
 # Rows of the full export are read from the database as a stream.
 futures-util = "0.3"
 # constant_memory: the full export writes sheets to disk as it reads them.
