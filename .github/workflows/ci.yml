@@ -87,7 +87,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
@@ -211,12 +211,12 @@ jobs:
           shared-key: reliability
       # The old version never changes, so its build is kept until the compiler does.
       - name: Cache the 0.4.1 build
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/upgrade-old
           key: upgrade-old-v0.4.1-alpha-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
@@ -269,7 +269,7 @@ jobs:
           shared-key: reliability
           save-if: false
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
@@ -308,7 +308,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
@@ -438,7 +438,7 @@ jobs:
       # afresh on every run, they made Maven Central refuse the runner now and then
       # ("429 Too Many Requests"), and the job failed with nothing wrong in the code.
       - name: Keep Gradle and its libraries between runs
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -506,7 +506,7 @@ jobs:
         with:
           workspaces: ". -> target"
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}

@@ -68,7 +68,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache bundled PostgreSQL archive
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
