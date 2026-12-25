@@ -2897,10 +2897,11 @@ frees the turn within moments and writes no audit line; pooled connections of on
 replaced one at a time; forty sign-ins at once check their passwords a few at a time and
 never on a request thread; work on a thread apart holds up nobody on a one-thread server,
 stops when abandoned, and its thread is lowered while the caller's is not.
-`cargo test --workspace` against PostgreSQL, with the desktop shell's own tests: 624
-passed, none failed, 1 ignored. `cargo clippy --all-targets -D warnings` clean with Rust
-1.97 and 1.100.1, and for the Windows target of `crates/runtime` (type-checked here; it
-runs for the first time in CI).
+`cargo test --workspace` against PostgreSQL, with the desktop shell's own tests:
+625 passed, none failed, 1 ignored (with Rust 1.101.0; 624 before the test of the
+defaulters' order was added). `cargo clippy --all-targets -D warnings` clean with Rust 1.97, 1.100.1 and 1.101.0
+(the last after the fix further down), and for the Windows target of `crates/runtime`
+(type-checked here; it runs for the first time in CI).
 The long-run test on this build, 12 minutes and then 6 (development build, outside
 PostgreSQL, three restarts each, one a power cut): passed both times; 10,108 and 5,200
 requests, none failed; 11 and 5 backups made and checked, the last one verified; answers
@@ -2935,6 +2936,36 @@ not judged: "Back up now" is answered when its file is written).
   plain pool and none of the code changed here; it measures microseconds and wants a
   machine that is not saturated. Left as it is; said here so that a failure of it in CI
   is not a surprise.
+
+**CI was red on `main` before this change, on three things that are not its own.** All
+three are fixed in the same pull request, because it cannot be green otherwise.
+- *Dependency audit* (red on `main` since 2026-12-17). Three advisories of 2026-12-06 on
+  `serde_json` 1.0.154 (RUSTSEC-2026-0649, -0650, -0659): `Cargo.lock` moves it to 1.0.157
+  and nothing else. Behind that failure the job had never reached `pnpm audit`, which
+  fails too: `vite` 7.3.7 (critical, the development server; GHSA-p4f5-76q4-ffq7),
+  `es-toolkit` 1.53.0 through recharts (high) and `parse5` 8.0.1 through jsdom (high).
+  `pnpm-lock.yaml` moves them to 7.3.8, 1.54.0 and 8.1.1 (with `entities` 9.0.0, which
+  that parse5 asks for), all inside the ranges already asked for; the two `package.json`
+  files now ask for vite `^7.3.8`. `cargo audit`, `cargo deny check` and
+  `pnpm audit --audit-level high` pass here; lint, types, 331 front-end tests and the
+  three builds pass with them. Dependabot has open pull requests for more than this;
+  they are left to the owner.
+- *Rust (Linux and Windows)*. CI takes the newest stable compiler, which became 1.101.0
+  on 2026-12-22, and its clippy refuses a test module that is not the last thing in its
+  file (`crates/core/src/sync/wire.rs`, untouched since Nexus alpha). The module moved to
+  the end; nothing else changed in that file. Clippy with 1.101.0 is clean here for the
+  workspace and both shells.
+- *Reliability* (red on `main` on 2026-12-17: "the defaulters differs after the
+  upgrade"; it passed on this pull request's first push, so it comes and goes). The defaulters list was ordered by days overdue and balance only, and in a
+  class where nobody has paid the month everybody is equal in both; such students came
+  in whatever order the database gave, and the upgrade test, which reads the list on
+  0.4.1 and on this build and compares place by place, found two of them swapped. The
+  list now goes on by student number (`crates/db/src/fees.rs`; a test in
+  `crates/api/tests/fees.rs` with twelve equal students fails on the old query and passes
+  now), and the upgrade test compares the defaulters student by student, since 0.4.1's
+  order among equals cannot be fixed after the fact. Not run here: the upgrade test
+  itself (it builds 0.4.1); its comparison was tried on two lists with equals swapped
+  (refused before, accepted now) and with a changed balance (still refused).
 
 **For the owner.**
 1. **Run the 24 hours again** on the same machine with this build. The results now carry

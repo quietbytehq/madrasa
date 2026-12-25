@@ -1481,6 +1481,9 @@ pub async fn ledger_totals(
 
 /// Students whose balance is overdue as of `as_of`: days overdue count from the oldest month
 /// still unpaid (including months carried forward), the balance is the student's open balance.
+/// Longest overdue first, then the largest balance; students equal in both (a whole class
+/// is, when nobody has paid the month) come in the order of their student numbers, so the
+/// list reads the same every time it is opened or printed.
 pub async fn defaulters(
     conn: &mut PgConnection,
     school_id: Uuid,
@@ -1507,7 +1510,7 @@ pub async fn defaulters(
            AND EXISTS (SELECT 1 FROM fee_vouchers o WHERE o.student_id = s.id AND o.status IN ('unpaid', 'partial') AND o.deleted_at IS NULL AND o.due_date < $2)
          GROUP BY s.id, s.student_number, s.full_name, s.father_name, c.name, sec.name, c.level
          HAVING ($2::date - min(v.due_date))::int >= $4
-         ORDER BY days_overdue DESC, balance DESC",
+         ORDER BY days_overdue DESC, balance DESC, s.student_number, s.id",
     )
     .bind(school_id)
     .bind(as_of)

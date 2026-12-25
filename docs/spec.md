@@ -1186,7 +1186,7 @@ Sections per stage: timetable §5.18, leave §5.19, admissions §5.20, library �
 | GET | `/fees/receipts/{id}` | `fees.read` | Receipt for reprint |
 | POST | `/fees/receipts/{id}/reverse` | `fees.approve` | Reversal entry with reason |
 | GET | `/fees/students/{id}/ledger` | `fees.read` | Totals, vouchers, receipts, concessions |
-| GET | `/fees/defaulters` | `fees.read` | `as_of`, `class_id`, `min_days` |
+| GET | `/fees/defaulters` | `fees.read` | `as_of`, `class_id`, `min_days`. Longest overdue first, then the largest balance, then by student number |
 | GET | `/fees/collections` | `fees.read` | Daily summary by method and receipts for a `date` |
 
 Role defaults: accountant has `fees.read` + `fees.manage`; admin and principal also have

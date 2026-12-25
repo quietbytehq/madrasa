@@ -119,49 +119,6 @@ pub struct ApplyReport {
     pub max_hlc: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn origin_names_round_trip() {
-        for o in [Origin::School, Origin::HeadOffice] {
-            assert_eq!(Origin::parse(o.as_str()), Some(o));
-            assert_eq!(o.other().other(), o);
-            assert_eq!(serde_json::to_value(o).unwrap(), json!(o.as_str()));
-        }
-        assert_eq!(Origin::parse("hub"), None);
-    }
-
-    #[test]
-    fn a_change_serializes_and_reads_back() {
-        let c = Change {
-            table: "students".into(),
-            id: Uuid::nil(),
-            fields: Some(vec!["full_name".into()]),
-            row: json!({ "full_name": "Ali Khan", "hlc": "1700000000000-00001-000000000abc" })
-                .as_object()
-                .unwrap()
-                .clone(),
-            stamps: BTreeMap::from([(
-                "full_name".to_string(),
-                "1700000000000-00001-000000000abc".to_string(),
-            )]),
-            hlc: "1700000000000-00001-000000000abc".into(),
-            seq: 7,
-        };
-        let text = serde_json::to_string(&c).unwrap();
-        assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), c);
-        assert_eq!(c.stamp_of("full_name"), "1700000000000-00001-000000000abc");
-        assert_eq!(
-            c.stamp_of("father_name"),
-            c.hlc,
-            "unstamped fields use the record's stamp"
-        );
-    }
-}
-
 // ---- the school ↔ hub protocol ------------------------------------------------------------
 //
 // The school always calls; the hub never does. Every call after joining carries the school's
@@ -279,4 +236,47 @@ pub struct RestoredResponse {
 pub struct LeaveRequest {
     #[serde(default)]
     pub reason: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn origin_names_round_trip() {
+        for o in [Origin::School, Origin::HeadOffice] {
+            assert_eq!(Origin::parse(o.as_str()), Some(o));
+            assert_eq!(o.other().other(), o);
+            assert_eq!(serde_json::to_value(o).unwrap(), json!(o.as_str()));
+        }
+        assert_eq!(Origin::parse("hub"), None);
+    }
+
+    #[test]
+    fn a_change_serializes_and_reads_back() {
+        let c = Change {
+            table: "students".into(),
+            id: Uuid::nil(),
+            fields: Some(vec!["full_name".into()]),
+            row: json!({ "full_name": "Ali Khan", "hlc": "1700000000000-00001-000000000abc" })
+                .as_object()
+                .unwrap()
+                .clone(),
+            stamps: BTreeMap::from([(
+                "full_name".to_string(),
+                "1700000000000-00001-000000000abc".to_string(),
+            )]),
+            hlc: "1700000000000-00001-000000000abc".into(),
+            seq: 7,
+        };
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), c);
+        assert_eq!(c.stamp_of("full_name"), "1700000000000-00001-000000000abc");
+        assert_eq!(
+            c.stamp_of("father_name"),
+            c.hlc,
+            "unstamped fields use the record's stamp"
+        );
+    }
 }
