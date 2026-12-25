@@ -863,7 +863,10 @@ async fn defaulters_equal_in_days_and_balance_come_in_the_order_of_their_numbers
         .execute(&app.state.pool)
         .await
         .unwrap();
-    sqlx::query("ANALYZE").execute(&app.state.pool).await.unwrap();
+    sqlx::query("ANALYZE")
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
 
     let mut seen: Option<Vec<String>> = None;
     for _ in 0..3 {
@@ -872,8 +875,10 @@ async fn defaulters_equal_in_days_and_balance_come_in_the_order_of_their_numbers
         let defs = defs.as_array().unwrap();
         assert_eq!(defs.len(), 12);
         // All equal in what the list is ordered by first.
-        assert!(defs.iter().all(|d| d["days_overdue"] == defs[0]["days_overdue"]
-            && d["balance"] == defs[0]["balance"]));
+        assert!(defs
+            .iter()
+            .all(|d| d["days_overdue"] == defs[0]["days_overdue"]
+                && d["balance"] == defs[0]["balance"]));
         let numbers: Vec<String> = defs
             .iter()
             .map(|d| d["student_number"].as_str().unwrap().to_string())
