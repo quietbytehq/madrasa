@@ -66,6 +66,8 @@ pub struct AppState {
     pub nexus_sync: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the sync timer early (a teacher answered a parent, a notice was published).
     pub nexus_wake: Arc<tokio::sync::Notify>,
+    /// What long work and the timers share instead of the requests' connections (ADR 0014).
+    pub background: Arc<crate::background::Background>,
 }
 
 impl AppState {
@@ -82,6 +84,7 @@ impl AppState {
         }
         let started = sqlx::query_scalar("SELECT now()").fetch_one(&pool).await?;
         Ok(Self {
+            background: Arc::new(crate::background::Background::beside(&pool)),
             pool,
             started,
             hlc: Arc::new(Hlc::new(node)),
@@ -96,6 +99,17 @@ impl AppState {
             nexus_sync: Arc::new(tokio::sync::Mutex::new(())),
             nexus_wake: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    /// This state as background work sees it: the same school and the same shared parts,
+    /// but every database connection it takes through `pool` comes from the background
+    /// pool. A timer or a long job starts from this, and nothing it calls can then take a
+    /// connection away from the requests (ADR 0014).
+    pub fn for_background(&self) -> Self {
+        Self {
+            pool: self.background.pool.clone(),
+            ..self.clone()
+        }
     }
 
     /// Use another directory client (tests use `StubDirectory`).

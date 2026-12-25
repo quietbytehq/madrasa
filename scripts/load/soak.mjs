@@ -232,7 +232,9 @@ const openFiles = (pid) => {
 
 // ---------------------------------------------------------------- requests
 
-const stats = { requests: 0, failures: [], kinds: new Map(), away: 0, queued: 0, dropped: 0, visits: 0 };
+const stats = { requests: 0, failures: [], kinds: new Map(), away: 0, queued: 0, dropped: 0, visits: 0, slow: 0, slowSigning: 0, slowKinds: new Map(), slowest: null };
+/** An answer that takes longer than this is counted as slow (reported, not judged). */
+const SLOW = 2000;
 let running = true;
 
 /** One request. Returns the parsed answer, or null when the machine it went to was away. */
@@ -252,6 +254,17 @@ async function call(base, machines, pathname, { method = "GET", body, token, raw
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const bytes = Buffer.from(await res.arrayBuffer());
+    // How long people waited, while every machine involved was up (a restart is not a wait).
+    const took = Date.now() - started;
+    if (machines.every((m) => m.wasSteady(started))) {
+      const what = `${method} ${pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "{id}").replace(/\?.*/, "")}`;
+      if (took > SLOW) {
+        stats.slow += 1;
+        if (pathname.startsWith("/auth/log")) stats.slowSigning += 1;
+        stats.slowKinds.set(what, (stats.slowKinds.get(what) ?? 0) + 1);
+      }
+      if (took > (stats.slowest?.took ?? 0)) stats.slowest = { took, what, at: new Date(started).toISOString() };
+    }
     if (res.ok) {
       if (raw) return bytes;
       const answer = bytes.length ? JSON.parse(bytes.toString("utf8")) : {};
@@ -570,6 +583,8 @@ async function main() {
   lines.push(`- ${stats.visits} visits, ${stats.requests} requests. ${stats.away} were sent to a machine that was switched off at that moment, ${stats.dropped} were closed by the person half-way, ${stats.queued} changes were kept by a client and sent later.`);
   lines.push(`- Client PCs were switched off and on ${proxies.reduce((n, m) => n + m.starts - 1, 0)} times. The school server was restarted ${stops.length - 1} times${stops.some((s) => s.signal === "SIGKILL") ? " (one power cut)" : ""}.`);
   lines.push(`- Backups made and checked: ${housekept.backups}; "Export everything" downloaded: ${housekept.exports}. Last backup check: ${status?.check ?? "none"}.`);
+  lines.push(`- Answers that took over ${SLOW / 1000} s while every machine involved was up: ${stats.slow}, signing in or out among them: ${stats.slowSigning}. Slowest: ${stats.slowest ? `${(stats.slowest.took / 1000).toFixed(1)} s (${stats.slowest.what} at ${stats.slowest.at})` : "none"}. (Reported, not judged: a backup is answered when its file is written, and it and "Export everything" wait for each other.)`);
+  for (const [kind, n] of [...stats.slowKinds].sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${n} × ${kind}`);
   lines.push("");
   lines.push(`**Requests that failed while every machine involved was up: ${stats.failures.length}**`);
   if (stats.failures.length) problems.push(`${stats.failures.length} requests failed`);

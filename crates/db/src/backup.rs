@@ -53,14 +53,16 @@ pub async fn table_order(conn: &mut PgConnection) -> DbResult<Vec<String>> {
         .into_iter()
         .filter(|t| !SKIP.contains(&t.as_str()))
         .collect();
+    // Asked of the catalogue itself. The same question put to `information_schema` (three
+    // of its views joined) took a third of a second on a development PC and over a second
+    // on a school's, four times for every backup and its check; this takes a millisecond.
     let edges: Vec<(String, String)> = sqlx::query_as(
-        "SELECT tc.table_name AS child, tp.table_name AS parent
-         FROM information_schema.table_constraints tc
-         JOIN information_schema.referential_constraints rc ON rc.constraint_name = tc.constraint_name
-           AND rc.constraint_schema = tc.constraint_schema
-         JOIN information_schema.table_constraints tp ON tp.constraint_name = rc.unique_constraint_name
-           AND tp.constraint_schema = rc.unique_constraint_schema
-         WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'",
+        "SELECT child.relname::text AS child, parent.relname::text AS parent
+         FROM pg_constraint fk
+         JOIN pg_class child ON child.oid = fk.conrelid
+         JOIN pg_class parent ON parent.oid = fk.confrelid
+         JOIN pg_namespace ns ON ns.oid = child.relnamespace
+         WHERE fk.contype = 'f' AND ns.nspname = 'public'",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -154,15 +156,20 @@ fn write_record<W: std::io::Write>(
 
 /// Rows of every table (the tables a dump holds), counted now.
 pub async fn table_counts(conn: &mut PgConnection) -> DbResult<TableCounts> {
+    let tables = table_order(&mut *conn).await?;
+    count_tables(conn, &tables).await
+}
+
+async fn count_tables(conn: &mut PgConnection, tables: &[String]) -> DbResult<TableCounts> {
     let mut out = BTreeMap::new();
-    for t in table_order(&mut *conn).await? {
+    for t in tables {
         let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {}",
-            ident(&t)
+            ident(t)
         )))
         .fetch_one(&mut *conn)
         .await?;
-        out.insert(t, n);
+        out.insert(t.clone(), n);
     }
     Ok(out)
 }
@@ -217,7 +224,7 @@ pub async fn dump_segmented<W: std::io::Write + Send>(
     }
     out.write_all(&END).map_err(io_failed)?;
     out.write_all(&records.to_be_bytes()).map_err(io_failed)?;
-    let counts = table_counts(&mut tx).await?;
+    let counts = count_tables(&mut tx, &tables).await?;
     tx.commit().await?;
     Ok(counts)
 }
@@ -311,12 +318,35 @@ fn read_head<R: std::io::Read>(reader: &mut R, seen: u64) -> DbResult<Option<Rec
     }))
 }
 
+/// What a long restore does between two pieces of its work. A restore a person asked for
+/// does nothing (`()`): it should be over as soon as it can. The test restore that checks a
+/// backup steps aside here, so that it never takes the database from the people at work.
+pub trait Between: Send {
+    /// A megabyte of records has just been handed to the database.
+    fn piece_done(&mut self) -> futures_util::future::BoxFuture<'_, ()>;
+}
+
+impl Between for () {
+    fn piece_done(&mut self) -> futures_util::future::BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// Replace every table's contents with a dump that is read as it is loaded (from memory, or
 /// straight out of a decompressor), inside the caller's transaction: a dump that turns out
 /// to be damaged or from another version fails the transaction and changes nothing.
 pub async fn restore_stream<R: std::io::Read + Send>(
     tx: &mut PgConnection,
+    reader: R,
+) -> DbResult<RestoreReport> {
+    restore_paced(tx, reader, &mut ()).await
+}
+
+/// [`restore_stream`], with something done between its pieces (see [`Between`]).
+pub async fn restore_paced<R: std::io::Read + Send, B: Between>(
+    tx: &mut PgConnection,
     mut reader: R,
+    between: &mut B,
 ) -> DbResult<RestoreReport> {
     let mut magic = [0u8; 7];
     debug_assert_eq!(magic.len(), MAGIC.len());
@@ -376,6 +406,7 @@ pub async fn restore_stream<R: std::io::Read + Send>(
                 }
                 sink.send(&buf[..take]).await?;
                 left -= take as u64;
+                between.piece_done().await;
             }
             match read_head(&mut reader, records) {
                 Ok(Some(more)) if more.table == head.table && more.cols == head.cols => {

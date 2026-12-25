@@ -256,7 +256,17 @@ async fn export_everything(
     user: CurrentUser,
 ) -> ApiResult<Response> {
     user.require(Permission::BackupManage)?;
-    let exported = crate::everything::export(&state.pool, user.user.school_id).await?;
+    // A long job (ADR 0014): it waits for its turn behind a backup or another export,
+    // reads through a background connection and builds the workbook on a thread of its
+    // own. When whoever asked for it goes away it stops (`to_completion` in lib.rs).
+    let school_id = user.user.school_id;
+    let background = state.background.clone();
+    let turn = background.turn().await;
+    let exported = crate::background::apart("madrasa-export", move || async move {
+        let _turn = turn;
+        crate::everything::export(&background.pool, school_id).await
+    })
+    .await??;
     let mut c = state.pool.acquire().await?;
     audit::record(
         &mut c,

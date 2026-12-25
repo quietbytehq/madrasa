@@ -75,13 +75,58 @@ pub type DbResult<T> = Result<T, DbError>;
 /// when the work that started it was dropped at that very moment (ADR 0011,
 /// docs/upstream/sqlx-abandoned-begin.md). sqlx 0.9.1 fixed that and the guard was removed;
 /// `tests/pool.rs` fails if the fault ever comes back.
+///
+/// **One connection is replaced at a time.** The pool library retires every connection
+/// when it is thirty minutes old. A server opens all of its connections in its first
+/// seconds, so all of them came of age in the same second: every half hour, on the minute
+/// the server had started, eight requests in a row each waited for a new connection, and
+/// every statement was then prepared from nothing eight times over. In the server's log
+/// that showed as a burst of slow statements at the same minute past the hour. A connection
+/// is still retired at that age (a database process that lives for ever keeps growing its
+/// caches), but only one every [`RETIRE_GAP`]: see [`retire_one_at_a_time`].
 pub async fn connect(database_url: &str) -> DbResult<PgPool> {
-    let pool = PgPoolOptions::new()
-        .max_connections(8)
-        .acquire_timeout(Duration::from_secs(30))
-        .connect(database_url)
-        .await?;
+    let pool = retire_one_at_a_time(
+        PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(Duration::from_secs(30)),
+        CONNECTION_LIFETIME,
+        RETIRE_GAP,
+    )
+    .connect(database_url)
+    .await?;
     Ok(pool)
+}
+
+/// The age at which a connection is due to be replaced.
+pub const CONNECTION_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+/// The shortest time between two replacements: a pool of eight is renewed over a quarter of
+/// an hour, never in one second.
+pub const RETIRE_GAP: Duration = Duration::from_secs(2 * 60);
+
+/// Retire connections older than `lifetime` as they come back to the pool, at most one
+/// every `gap`, instead of all at once when their common birthday comes round.
+pub fn retire_one_at_a_time(
+    options: PgPoolOptions,
+    lifetime: Duration,
+    gap: Duration,
+) -> PgPoolOptions {
+    let last_retired = std::sync::Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
+    options
+        // Not the library's own rule, which knows no "one at a time".
+        .max_lifetime(None)
+        .after_release(move |_conn, meta| {
+            let keep = meta.age < lifetime || {
+                let mut last = last_retired.lock().unwrap_or_else(|e| e.into_inner());
+                if last.is_some_and(|at| at.elapsed() < gap) {
+                    true
+                } else {
+                    *last = Some(std::time::Instant::now());
+                    false
+                }
+            };
+            Box::pin(std::future::ready(Ok(keep)))
+        })
 }
 
 /// Apply pending migrations. Safe to call on every start.

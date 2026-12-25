@@ -250,6 +250,7 @@ async fn run(
     }
     let db = Database::open(DatabaseSource::from_env()).await?;
     let state = AppState::new(db.pool.clone()).await?;
+    let background = state.background.clone();
     madrasa_api::backup::spawn_scheduler(state.clone());
     madrasa_api::late_fees::spawn_scheduler(state.clone());
     madrasa_api::nexus_link::spawn_scheduler(state.clone());
@@ -330,6 +331,7 @@ async fn run(
         }
         None => local_fut.await?,
     }
+    background.close().await;
     db.shutdown().await;
     Ok(())
 }

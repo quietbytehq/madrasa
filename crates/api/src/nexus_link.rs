@@ -832,6 +832,8 @@ pub async fn reconcile(state: &AppState) -> ApiResult<()> {
 /// Background task: sync a joined school every few minutes. Does nothing, and makes no
 /// network call, for a school that has not joined.
 pub fn spawn_scheduler(state: AppState) {
+    // A timer's work is background work: it takes no connection from the requests.
+    let state = state.for_background();
     tokio::spawn(async move {
         if let Err(e) = reconcile(&state).await {
             tracing::warn!(error = %e, "nexus: could not check change capture at start");
