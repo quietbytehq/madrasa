@@ -53,6 +53,7 @@ async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
         .parse()?;
     let db = Database::open(DatabaseSource::from_env()).await?;
     let state = AppState::new(db.pool.clone()).await?;
+    let background = state.background.clone();
     madrasa_api::backup::spawn_scheduler(state.clone());
     madrasa_api::late_fees::spawn_scheduler(state.clone());
     madrasa_api::nexus_link::spawn_scheduler(state.clone());
@@ -92,6 +93,7 @@ async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
     if let Some(lan) = lan {
         let _ = lan.await;
     }
+    background.close().await;
     db.shutdown().await;
     Ok(())
 }

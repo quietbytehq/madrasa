@@ -819,3 +819,77 @@ async fn generate_collect_waive_reverse_ledger_defaulters_collections() {
     );
     app.finish().await;
 }
+
+/// A class in which nobody has paid the month: every student is equally long overdue with
+/// the same balance. The list then follows the student numbers, the same way every time
+/// (before v0.6.2 such students came in whatever order the database happened to give, and
+/// the upgrade test, which reads the list on two versions, found two of them swapped).
+#[tokio::test]
+async fn defaulters_equal_in_days_and_balance_come_in_the_order_of_their_numbers() {
+    let app = app!();
+    let (admin, _school_id, ids) = app.seed().await;
+    let names = [
+        "Zainab", "Hamza", "Maryam", "Bilal", "Ayesha", "Usman", "Fatima", "Dawood", "Iqra",
+        "Saad", "Noor", "Yusuf",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        app.student(
+            &admin,
+            &format!("{name} Test"),
+            &format!("Father {i}"),
+            &ids["s2"],
+            None,
+        )
+        .await;
+    }
+    let (s, rep) = app
+        .post(
+            "/fees/vouchers/generate",
+            &admin,
+            json!({ "month": "2026-04-01", "issue_date": "2026-04-01" }),
+        )
+        .await;
+    assert_eq!(
+        (s, rep["created"].as_u64()),
+        (StatusCode::OK, Some(12)),
+        "{rep}"
+    );
+    // Rows that have been written to since are no longer where they were first put.
+    sqlx::query("UPDATE students SET updated_at = now() WHERE full_name < 'M'")
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE fee_vouchers SET updated_at = now() WHERE student_id IN (SELECT id FROM students WHERE full_name > 'H')")
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE")
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+
+    let mut seen: Option<Vec<String>> = None;
+    for _ in 0..3 {
+        let (s, defs) = app.get("/fees/defaulters?as_of=2026-06-01", &admin).await;
+        assert_eq!(s, StatusCode::OK, "{defs}");
+        let defs = defs.as_array().unwrap();
+        assert_eq!(defs.len(), 12);
+        // All equal in what the list is ordered by first.
+        assert!(defs
+            .iter()
+            .all(|d| d["days_overdue"] == defs[0]["days_overdue"]
+                && d["balance"] == defs[0]["balance"]));
+        let numbers: Vec<String> = defs
+            .iter()
+            .map(|d| d["student_number"].as_str().unwrap().to_string())
+            .collect();
+        let mut in_order = numbers.clone();
+        in_order.sort();
+        assert_eq!(numbers, in_order, "not in the order of the student numbers");
+        if let Some(before) = &seen {
+            assert_eq!(&numbers, before, "the list changed between two readings");
+        }
+        seen = Some(numbers);
+    }
+    app.finish().await;
+}

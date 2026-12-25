@@ -51,15 +51,46 @@ pub fn router() -> Router<AppState> {
 
 /// What a login is told when the username is not an account: exactly what a wrong password
 /// on a real account is told, at the same cost.
-fn unknown_user(state: &AppState, username: &str, password: &str, now: DateTime<Utc>) -> ApiError {
-    if state
-        .unknown_logins
-        .refuse(&state.lockout, username, password, now)
-    {
-        ApiError::account_locked()
-    } else {
-        ApiError::invalid_credentials()
+async fn unknown_user(
+    state: &AppState,
+    username: &str,
+    password: &str,
+    now: DateTime<Utc>,
+) -> ApiError {
+    let (unknown, lockout) = (state.unknown_logins.clone(), state.lockout);
+    let (username, password) = (username.to_string(), password.to_string());
+    match computing(move || unknown.refuse(&lockout, &username, &password, now)).await {
+        Ok(true) => ApiError::account_locked(),
+        Ok(false) => ApiError::invalid_credentials(),
+        Err(e) => e,
     }
+}
+
+/// Checking a password is a fraction of a second of pure computing, on purpose. It is done
+/// on a thread of its own and with no database connection held: six people signing in at
+/// the same moment then keep neither the threads that answer requests nor the connections
+/// from everybody else (ADR 0014).
+///
+/// One check takes a processor and 19 MB while it runs, so only as many run at one time
+/// as the computer has processors ([`checks_at_once`]); the next one waits its turn. (On
+/// the request threads their number was bounded by the number of those threads.)
+async fn computing<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    static TURNS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let _turn = TURNS
+        .get_or_init(|| tokio::sync::Semaphore::new(checks_at_once()))
+        .acquire()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ApiError::internal())
+}
+
+/// How many passwords are checked at one time: one for each processor, two at least.
+fn checks_at_once() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().max(2))
 }
 
 async fn options(State(state): State<AppState>) -> ApiResult<Json<AuthOptions>> {
@@ -107,6 +138,9 @@ async fn login(
         let bind_password = directory::bind_password(&mut conn, &state.hlc, school.id)
             .await?
             .unwrap_or_default();
+        // The directory is asked over the network, for up to ten seconds: with no database
+        // connection held meanwhile.
+        drop(conn);
         let found = state
             .directory
             .authenticate(&cfg, &bind_password, req.username.trim(), &req.password)
@@ -114,10 +148,11 @@ async fn login(
         let dir_user = match found {
             Ok(d) => d,
             Err(DirectoryError::NotFound) if user.is_none() => {
-                return Err(unknown_user(&state, &req.username, &req.password, now));
+                return Err(unknown_user(&state, &req.username, &req.password, now).await);
             }
             Err(DirectoryError::BadPassword) | Err(DirectoryError::NotFound) => {
                 if let Some(u) = &user {
+                    let mut conn = state.pool.acquire().await?;
                     let next = state
                         .lockout
                         .after_failure(u.failed_login_count.max(0) as u32, now);
@@ -146,10 +181,13 @@ async fn login(
         let Some(role_code) = cfg.role_for(&dir_user.groups) else {
             return Err(ApiError::account_inactive());
         };
+        // One connection for the rest (the role, then the transaction on the same one): a
+        // sign-in never holds one connection while it waits for a second.
+        let mut conn = state.pool.acquire().await?;
         let role = roles::find_by_code(&mut conn, school.id, &role_code)
             .await
             .map_err(|_| ApiError::account_inactive())?;
-        let mut tx = state.pool.begin().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         let user = users::upsert_directory_user(
             &mut tx,
             &state.hlc,
@@ -184,16 +222,22 @@ async fn login(
         }));
     }
 
+    drop(conn);
     let Some(user) = user else {
-        return Err(unknown_user(&state, &req.username, &req.password, now));
+        return Err(unknown_user(&state, &req.username, &req.password, now).await);
     };
     if state.lockout.is_locked(user.locked_until, now) {
         return Err(ApiError::account_locked());
     }
+    let right = {
+        let (password, hash) = (req.password.clone(), user.password_hash.clone());
+        computing(move || verify_password(&password, &hash)).await?
+    };
+    let mut conn = state.pool.acquire().await?;
     // A disabled account is only told so once the password is right: with a wrong password
     // it answers like any other account, so the login screen does not confirm that the
     // username exists.
-    if !verify_password(&req.password, &user.password_hash) {
+    if !right {
         let next = state
             .lockout
             .after_failure(user.failed_login_count.max(0) as u32, now);
@@ -298,4 +342,48 @@ async fn change_own_password(
     sessions::revoke_all_for_user(&mut tx, &state.hlc, user.id, Some(current.session.id)).await?;
     tx.commit().await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Forty people signing in at the same moment: their passwords are checked a few at a
+    /// time (forty at once would be 760 MB and every processor), and no thread that answers
+    /// requests does any of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn passwords_are_checked_a_few_at_a_time_and_off_the_request_threads() {
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let request_threads = Arc::new(AtomicUsize::new(0));
+        let mut all = Vec::new();
+        for _ in 0..40 {
+            let (now, most, request_threads) = (now.clone(), most.clone(), request_threads.clone());
+            all.push(tokio::spawn(async move {
+                computing(move || {
+                    most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    if tokio::runtime::Handle::try_current().is_ok()
+                        && std::thread::current().name() == Some("tokio-runtime-worker")
+                    {
+                        request_threads.fetch_add(1, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            }));
+        }
+        for one in all {
+            assert!(one.await.unwrap().is_ok());
+        }
+        let most = most.load(Ordering::SeqCst);
+        assert!(
+            (1..=checks_at_once()).contains(&most),
+            "{most} at one time; {} allowed",
+            checks_at_once()
+        );
+        assert_eq!(request_threads.load(Ordering::SeqCst), 0);
+    }
 }

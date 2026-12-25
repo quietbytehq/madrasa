@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod authz;
+pub mod background;
 pub mod backup;
 pub mod bootstrap;
 pub mod clock;
@@ -124,15 +125,34 @@ pub fn router(state: AppState) -> Router {
 /// inside that transaction; sqlx 0.9.1 fixed that, see `madrasa_db::connect`.) Finishing
 /// what was started is the simpler promise; a change sent again by a client PC is
 /// recognised by its `Idempotency-Key` and not applied twice.
+///
+/// One exception: "Export everything" ([`ABANDONED_WHEN_LEFT`]).
 pub async fn to_completion(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    if abandoned_when_left(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
     match tokio::spawn(next.run(req)).await {
         Ok(response) => response,
         Err(_) => ApiError::internal().into_response(),
     }
+}
+
+/// Requests that stop when whoever sent them goes away, instead of running to their end.
+///
+/// "Export everything" reads the whole school and changes nothing, takes a minute or more
+/// on a school that has grown, and is one of the long jobs that run one at a time
+/// (ADR 0014). Carried on for nobody, each abandoned one kept the next backup and the next
+/// export waiting; it is safe to drop at any line (its one transaction only reads).
+pub const ABANDONED_WHEN_LEFT: &[(&str, &str)] = &[("GET", "/export/everything")];
+
+fn abandoned_when_left(method: &axum::http::Method, path: &str) -> bool {
+    ABANDONED_WHEN_LEFT
+        .iter()
+        .any(|(m, p)| method.as_str() == *m && path.strip_prefix(API_PREFIX).unwrap_or(path) == *p)
 }
 
 /// Is this `Origin` the Madrasa app itself (packaged, or its development server)? Anything
@@ -155,6 +175,35 @@ pub fn is_app_origin(origin: &[u8]) -> bool {
             "localhost" | "127.0.0.1" | "tauri.localhost" | "[::1]"
         ),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::abandoned_when_left;
+    use axum::http::Method;
+
+    #[test]
+    fn only_the_whole_school_export_stops_when_its_asker_leaves() {
+        assert!(abandoned_when_left(
+            &Method::GET,
+            "/api/v1/export/everything"
+        ));
+        // Everything that changes something is carried out to its end (ADR 0011).
+        assert!(!abandoned_when_left(&Method::POST, "/api/v1/backup/run"));
+        assert!(!abandoned_when_left(
+            &Method::POST,
+            "/api/v1/export/everything"
+        ));
+        assert!(!abandoned_when_left(
+            &Method::GET,
+            "/api/v1/export/students"
+        ));
+        assert!(!abandoned_when_left(
+            &Method::POST,
+            "/api/v1/fees/vouchers/1/payments"
+        ));
+        assert!(!abandoned_when_left(&Method::GET, "/api/v1/students"));
     }
 }
 

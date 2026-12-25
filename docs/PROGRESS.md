@@ -2788,6 +2788,194 @@ failed the old check the same way: +71 files an hour, memory +1.4 MB an hour, 2 
 3. Windows: neither the memory rise nor the freeze has been measured there. The freeze
    guard runs on every system; the allocator cap is for Linux only.
 
+## v0.6.2 (not tagged)
+
+### 2026-12-25 — The second 24-hour run: long work out of the way of sign-ins and screens (branch `claude/kind-franklin-ac2vjh`)
+
+**The owner's second 24-hour long-run test** (`scripts/soak-test.sh 1440`, a real machine,
+v0.6.1 with the pull request of the entry above):
+
+| | Result |
+| --- | --- |
+| Server memory | +3.6 MB an hour, flat: passed |
+| Open files | passed |
+| Data (queues, backups, database processes) | passed |
+| Requests | 5 were not answered within two minutes ("operation was aborted"): 2 × `POST /auth/login`, `POST /auth/logout`, `GET /fees/defaulters`, `GET /attendance/sheet`, all between 18:09 and 18:11 UTC |
+| Server log, those minutes | slow statements, among them the test restore of a backup: the foreign-key lookup (`SELECT tc.table_name AS child …`) and `DROP DATABASE IF EXISTS …` |
+| Server log, otherwise | smaller bursts of slow statements every hour at :18 |
+
+So decision 12 of the pilot summary stays settled (memory); none of the five is of the kind
+of the first run's 16 (`503 server_unreachable`); and point 2 of "For the owner" above
+("long work still occupies a thread; four at once would still fill the server") is what
+happened. The
+version is 0.6.2 (`scripts/set-version.sh 0.6.2`); **no tag was made**. No migration.
+The decision record is ADR 0014; the spec is §19.1.
+
+**What was found** (all of it measured here, on a development build and four processors,
+against PostgreSQL 16):
+
+- *The stall.* The long-run test's visitors ask for "Export everything" and close the
+  window 5 to 155 ms later. Every one of those exports was carried out to its end for
+  nobody (a request is carried out whether or not its client is there, ADR 0011): 632 of
+  them in half an hour of a run here, by the audit log. Each held one of the eight
+  database connections the requests have and built its workbook on a thread that answers
+  requests; a backup compressed on those threads too; a sign-in checked its password
+  there, holding a connection. The export grows with the school, so late in a day's run
+  they overlap until every thread is building a workbook and every connection is taken.
+  The check of a backup, with connections from the same pool and running flat out, was
+  the last straw in the log rather than the cause by itself: a backup and its check alone
+  on a small school kept every sign-in under half a second.
+- *Reproduced.* A database the size the test's has after a day (310,000 audit rows,
+  135 MB), six visitors, exports asked for and left, one backup with its check, two
+  minutes. On the build that was tested: 37 of 68 sign-ins over 2 s, the slowest 29 s;
+  signing out up to 21 s; the defaulters' list up to 30 s; `/health` (no database at all)
+  up to 20 s; 77 slow statements in the server's log, the slowest 19 s.
+- *"Every hour at :18."* Nothing in Madrasa runs hourly (backup: a look once a minute;
+  late fees: daily; Nexus link: five minutes; the test's own backup and export: every
+  quarter of an hour). What does come round was found in PostgreSQL's connection log: the
+  pool replaced a connection after 30 minutes of life, and all eight are opened in the
+  server's first seconds, so **all eight were replaced in the same half minute, every 30
+  minutes from the server's start** (started 15:22:16; eight new connections 15:52:17 to
+  15:52:55 and again 16:22:17 to 16:22:55), each preparing every statement afresh. On a
+  server started at :18 that is :18 and :48. **That is half-hourly, not hourly: see "Not
+  proven".**
+- *The foreign-key lookup* of the log asked three `information_schema` views: 408 ms
+  here, four times per backup and check.
+
+**What was done**, by the numbers of the request:
+
+1. **Backup verification at low priority.** Its own connections (a second pool of three
+   for all background work, `crates/api/src/background.rs`); one check at a time; it feeds
+   the test restore a megabyte at a time and after each piece lets a waiting backup or
+   export go first, then rests as long as the piece took (two seconds at most), so the
+   database, the disk and the processor are free at least half of the time (the throttle);
+   its session in the temporary database runs with `synchronous_commit = off` and no
+   parallel workers; its computing is on a thread of its own at low priority
+   (`madrasa_runtime::apart`: nice 10 on Linux, below normal on Windows). **A backup, a
+   check and an "Export everything" never work at the same moment**: one turn
+   (`Background::turn`), in the order of asking. A check caught in the middle by a backup
+   or an export stops where it is until that is over. A backup overtaken by a newer one
+   before its check began is recorded `skipped` with the reason; the newest is checked.
+   The foreign-key lookup reads `pg_constraint`: 1.4 ms, the same 250 pairs.
+   PostgreSQL has no priority for a session, and the operating-system priority of the
+   database's own process is deliberately left alone (it may be on another computer, and
+   a slowed process holding a lock makes things worse): ADR 0014 says so.
+2. **The request pool is for requests only.** Backups, checks, exports and the three
+   timers (nightly backup, late fees, Nexus link) take no connection from it
+   (`AppState::for_background`). "Export everything" and backups compute on their own
+   threads (`madrasa-export`, `madrasa-backup`), and an export stops when the person who
+   asked has gone (`ABANDONED_WHEN_LEFT`; it changes nothing, and its audit line is
+   written when the workbook was delivered). A password is checked on a thread of its own
+   with no connection held, as many at a time as there are processors.
+3. **The half-hourly replacement of all connections at once is gone**: one connection at
+   most every two minutes (`madrasa_db::retire_one_at_a_time`). Nothing hourly was found
+   to move.
+4. **The test**: `crates/api/tests/signin_during_check.rs`,
+   `signing_in_stays_under_two_seconds_while_a_backup_is_checked`. A server with two
+   request threads and 60,000 extra audit rows; a backup is made and its check runs;
+   meanwhile exports are asked for and left, one export is waited for, and people sign in
+   one after the other until the check has its verdict. Any sign-in over 2 s fails it.
+   With this change: 61 sign-ins during a 26-second check, the slowest 0.56 s (0.37 s on
+   the quiet server). **On the code before the change the same test fails**: the slowest
+   sign-in 8.9 s, four of seven over 2 s.
+5. This entry, and 0.6.2.
+
+**The same two minutes after the change** (same machine, same database): 923 sign-ins, the
+slowest 0.87 s, none over 2 s (median 0.54 s with six people signing in at once; 0.35 s
+alone); signing out at most 58 ms; the defaulters' list at most 31 ms; `/health` at most
+35 ms; no slow statement; 230 exports asked for and left, none carried out; the backup
+written in 28 s instead of 63 s and verified 56 s after it was asked for.
+
+**Also tested** (`crates/api/tests/background.rs`, `crates/db/tests/pool_lifetime.rs`, unit
+tests in `background.rs`, `routes/auth.rs`, `crates/runtime/src/apart.rs`): a nightly backup
+and its check run to "verified" while every request connection is taken; requests are
+answered while every background connection and the turn are taken; "Back up now" and
+"Export everything" wait for their turn and then both finish; a check does nothing while
+another job has the turn (the temporary database does not grow); of three backups in a row
+the newest is verified and the overtaken one is `skipped`; an export that was left stops,
+frees the turn within moments and writes no audit line; pooled connections of one age are
+replaced one at a time; forty sign-ins at once check their passwords a few at a time and
+never on a request thread; work on a thread apart holds up nobody on a one-thread server,
+stops when abandoned, and its thread is lowered while the caller's is not.
+`cargo test --workspace` against PostgreSQL, with the desktop shell's own tests:
+625 passed, none failed, 1 ignored (with Rust 1.101.0; 624 before the test of the
+defaulters' order was added). `cargo clippy --all-targets -D warnings` clean with Rust 1.97, 1.100.1 and 1.101.0
+(the last after the fix further down), and for the Windows target of `crates/runtime`
+(type-checked here; it runs for the first time in CI).
+The long-run test on this build, 12 minutes and then 6 (development build, outside
+PostgreSQL, three restarts each, one a power cut): passed both times; 10,108 and 5,200
+requests, none failed; 11 and 5 backups made and checked, the last one verified; answers
+over 2 s: 10 and 6, **none of them signing in or out**; the slowest 3.5 s, a whole-school
+export that was waited for. The second run lists them by kind: 4 × the export, 2 × one
+voucher's PDF. (A PDF is still built on a thread that answers requests, and in a
+development build one voucher takes over 2 s; since ADR 0013 that holds up its own
+request only. Not changed here, and not measured in a release build.)
+The sign-in test also passes with the test and PostgreSQL confined to two processors
+(three runs: slowest sign-in 0.56, 0.76 and 0.50 s).
+
+**The long-run test now reports** how many answers took over 2 s while every machine
+involved was up, how many of those were signing in or out, and the slowest one (reported,
+not judged: "Back up now" is answered when its file is written).
+
+**Not proven.**
+- **That the five requests were this and nothing else.** It is the fault that was
+  reproduced, at many times that size, and it is gone here. Only another 24 hours on the
+  same machine can say whether anything is left.
+- **The hourly bursts at :18.** What was found is half-hourly. If the log really shows
+  them only at :18 and never at :48, their cause is not in this change. Nothing in
+  Madrasa is hourly. On the computer itself the usual hourly timer is `cron.hourly`, which
+  Debian and Ubuntu run at 17 minutes past (`/etc/crontab`); `ls /etc/cron.hourly` and
+  `systemctl list-timers` show what runs there. That computer could not be looked at from
+  here.
+- **Windows.** The low thread priority is set and checked there by a unit test in CI; the
+  scenario itself was measured on Linux only.
+- A pre-existing test (`crates/db/tests/pool.rs`, "only N of 150 starts were abandoned
+  half-way") failed here several times while a long-run test and the measurements above
+  kept all four processors busy, and passed 8 times of 8 on the quiet machine, 3 of 3 on
+  the unchanged code under load, and in the whole-suite runs. The line that failed uses a
+  plain pool and none of the code changed here; it measures microseconds and wants a
+  machine that is not saturated. Left as it is; said here so that a failure of it in CI
+  is not a surprise.
+
+**CI was red on `main` before this change, on three things that are not its own.** All
+three are fixed in the same pull request, because it cannot be green otherwise.
+- *Dependency audit* (red on `main` since 2026-12-17). Three advisories of 2026-12-06 on
+  `serde_json` 1.0.154 (RUSTSEC-2026-0649, -0650, -0659): `Cargo.lock` moves it to 1.0.157
+  and nothing else. Behind that failure the job had never reached `pnpm audit`, which
+  fails too: `vite` 7.3.7 (critical, the development server; GHSA-p4f5-76q4-ffq7),
+  `es-toolkit` 1.53.0 through recharts (high) and `parse5` 8.0.1 through jsdom (high).
+  `pnpm-lock.yaml` moves them to 7.3.8, 1.54.0 and 8.1.1 (with `entities` 9.0.0, which
+  that parse5 asks for), all inside the ranges already asked for; the two `package.json`
+  files now ask for vite `^7.3.8`. `cargo audit`, `cargo deny check` and
+  `pnpm audit --audit-level high` pass here; lint, types, 331 front-end tests and the
+  three builds pass with them. Dependabot has open pull requests for more than this;
+  they are left to the owner.
+- *Rust (Linux and Windows)*. CI takes the newest stable compiler, which became 1.101.0
+  on 2026-12-22, and its clippy refuses a test module that is not the last thing in its
+  file (`crates/core/src/sync/wire.rs`, untouched since Nexus alpha). The module moved to
+  the end; nothing else changed in that file. Clippy with 1.101.0 is clean here for the
+  workspace and both shells.
+- *Reliability* (red on `main` on 2026-12-17: "the defaulters differs after the
+  upgrade"; it passed on this pull request's first push, so it comes and goes). The defaulters list was ordered by days overdue and balance only, and in a
+  class where nobody has paid the month everybody is equal in both; such students came
+  in whatever order the database gave, and the upgrade test, which reads the list on
+  0.4.1 and on this build and compares place by place, found two of them swapped. The
+  list now goes on by student number (`crates/db/src/fees.rs`; a test in
+  `crates/api/tests/fees.rs` with twelve equal students fails on the old query and passes
+  now), and the upgrade test compares the defaulters student by student, since 0.4.1's
+  order among equals cannot be fixed after the fact. Not run here: the upgrade test
+  itself (it builds 0.4.1); its comparison was tried on two lists with equals swapped
+  (refused before, accepted now) and with a changed balance (still refused).
+
+**For the owner.**
+1. **Run the 24 hours again** on the same machine with this build. The results now carry
+   a line "Answers that took over 2 s …"; it should read 0 for signing in or out.
+2. **Look for :48 in the old server log.** If the small bursts are at :18 and :48, they
+   were the pool and are gone. If only at :18, please send `ls /etc/cron.hourly` and
+   `systemctl list-timers --all` from that machine, and the log lines of one burst.
+3. The check of a backup now takes about twice as long (it rests as long as it works).
+   Nobody waits for it; say if the nightly one should run flat out instead.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

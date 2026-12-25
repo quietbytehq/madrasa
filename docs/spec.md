@@ -1186,7 +1186,7 @@ Sections per stage: timetable §5.18, leave §5.19, admissions §5.20, library �
 | GET | `/fees/receipts/{id}` | `fees.read` | Receipt for reprint |
 | POST | `/fees/receipts/{id}/reverse` | `fees.approve` | Reversal entry with reason |
 | GET | `/fees/students/{id}/ledger` | `fees.read` | Totals, vouchers, receipts, concessions |
-| GET | `/fees/defaulters` | `fees.read` | `as_of`, `class_id`, `min_days` |
+| GET | `/fees/defaulters` | `fees.read` | `as_of`, `class_id`, `min_days`. Longest overdue first, then the largest balance, then by student number |
 | GET | `/fees/collections` | `fees.read` | Daily summary by method and receipts for a `date` |
 
 Role defaults: accountant has `fees.read` + `fees.manage`; admin and principal also have
@@ -2705,14 +2705,15 @@ Everything overwritten is shown in the connection panel until the user clears it
   the API and shut the bundled database down before the process exits, so the cluster is
   left "shut down", not "in production", and the next start needs no recovery.
 
-## 19. Reliability (pilot stage 4; ADR 0010 to 0013)
+## 19. Reliability (pilot stage 4; ADR 0010 to 0014)
 
 ### 19.1 Requests and database connections
 
 - **A request is carried out to its end** whether or not its client is still there
   (`madrasa_api::to_completion`, and the same layer in the hub). The client proxy stops
   waiting for slow reads and people close windows; a request dropped half-way must not
-  leave half of its work.
+  leave half of its work. The one exception is "Export everything" (`ABANDONED_WHEN_LEFT`,
+  ADR 0014): it changes nothing, takes long, and stops when the person who asked has gone.
 - **A database connection comes back to the pool clean.** This is sqlx's job, and since
   sqlx 0.9.1 it does it also when the work that started a transaction is dropped at that
   very moment (0.9.0 did not; ADR 0011 and its update). Madrasa asks for sqlx 0.9.1 or
@@ -2729,6 +2730,30 @@ Everything overwritten is shown in the connection panel until the user clears it
   workbook or compressed a backup, the server accepted no connection and answered nobody,
   with its other threads idle. A thread outside the runtime wakes it every 20 ms so that
   the place of the thread that left to do the work is taken.
+- **Long work stays out of the way of the people at the screens** (ADR 0014,
+  `crates/api/src/background.rs`, `madrasa_runtime::apart`).
+  - The request pool (8 connections) is for requests only. Backups, their checks, "Export
+    everything" and the timers (nightly backup, late fees, Nexus link) use a second pool
+    of 3 (`AppState::for_background`), opened when first needed.
+  - A backup, the check of a backup and an "Export everything" never work at the same
+    moment (`Background::turn`): the next waits, in the order of asking.
+  - The check of a backup is the least urgent. One at a time; after every megabyte it
+    restores and after each stage it lets a waiting backup or export go first and rests
+    as long as that piece took (2 s at most), so it uses the database half of the time at
+    most; its session in the temporary database runs with `synchronous_commit = off` and
+    no parallel workers. A backup overtaken by a newer one before its check began is
+    recorded `skipped` with the reason, and the newest is checked.
+  - These three jobs compute on threads of their own at low priority (`madrasa-backup`,
+    `madrasa-check`, `madrasa-export`; nice 10 on Linux, below normal on Windows), never
+    on the threads that answer requests.
+  - A password is checked on a thread of its own with no database connection held, as
+    many at one time as the computer has processors.
+  - A pooled connection is replaced after 30 minutes of life, but only one every two
+    minutes (`madrasa_db::retire_one_at_a_time`). Before v0.6.2 all eight, opened in the
+    server's first seconds, were replaced in the same half minute every 30 minutes.
+  - Held by `crates/api/tests/signin_during_check.rs` (no sign-in over 2 s while a backup
+    is checked and exports are asked for and left), `crates/api/tests/background.rs` and
+    `crates/db/tests/pool_lifetime.rs`.
 - **Connections between a client PC and the school server** (ADR 0013, `crates/api/src/lan.rs`).
   The server closes a connection on which nothing has been asked for 120 s (`KEEP_ALIVE`;
   before v0.6.1 it never closed one). A client stops reusing a connection it has not used

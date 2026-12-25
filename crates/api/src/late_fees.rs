@@ -37,6 +37,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// is checked once a minute, so a PC that slept through midnight catches up when it wakes. A
 /// failed pass (database unavailable) is retried after ten minutes.
 pub fn spawn_scheduler(state: AppState) {
+    // A timer's work is background work: it takes no connection from the requests.
+    let state = state.for_background();
     tokio::spawn(async move {
         let mut last_run: Option<NaiveDate> = None;
         let mut last_failure: Option<Instant> = None;

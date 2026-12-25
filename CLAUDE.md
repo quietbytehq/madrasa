@@ -61,8 +61,9 @@ crates/nexus/        Nexus hub: its own API (/api/nexus/v1), schema and migratio
                      backup-key escrow, parents' accounts; bin madrasa-nexus
 crates/manual/       builds the user manual PDFs from docs/manual (Typst)
 crates/runtime/      what every long-running server sets up first: bounded memory (the
-                     allocator cap, ADR 0012) and doors that stay attended while one
-                     request does long work (ADR 0013)
+                     allocator cap, ADR 0012), doors that stay attended while one
+                     request does long work (ADR 0013), and a low-priority thread
+                     apart for long jobs (ADR 0014)
 assets/brand/        logo and icons; edit tools/build_svg.py, regenerate with generate-icons.sh
 deploy/nexus/        the hub's Dockerfile, Compose stack, Caddyfile; azure/ (Bicep), gcp/ (Terraform)
 e2e/                 browser tests (Playwright): desktop/, parent/, console/, support/

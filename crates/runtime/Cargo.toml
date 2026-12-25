@@ -1,6 +1,6 @@
 [package]
 name = "madrasa-runtime"
-description = "What every long-running Madrasa server sets up first: bounded memory and attended doors (ADR 0012, ADR 0013)"
+description = "What every long-running Madrasa server sets up first: bounded memory, attended doors, long work on threads of its own (ADR 0012, 0013, 0014)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,8 +11,9 @@ publish = false
 [dependencies]
 tokio = { workspace = true }
 
-# The allocator cap is for Linux with glibc only; elsewhere that part compiles to nothing.
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# The allocator cap is for Linux with glibc only (elsewhere that part compiles to nothing);
+# a background thread's priority is lowered on any Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
 [[test]]

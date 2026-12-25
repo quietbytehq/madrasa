@@ -109,9 +109,13 @@ api PUT /backup/settings "{\"enabled\":false,\"time\":\"02:00\",\"directory\":\"
 api POST /backup/run '{}' >/dev/null
 old_backup=$(ls "$work/backups"/*.mbk | head -1)
 # What the old version says about the school, to compare with what the new one says.
+# The defaulters are compared student by student, not place by place: students who are
+# equally long overdue with the same balance came in no fixed order before v0.6.2, and two
+# of them changing places is not a figure that changed.
+by_student='if type == "array" then sort_by(.student_id) else . end'
 api GET "/students?page_size=1" | jq .total >"$work/old.students"
 api GET "/fees/students/$ledger_student/ledger" | jq -S . >"$work/old.ledger"
-api GET /fees/defaulters | jq -S . >"$work/old.defaulters"
+api GET /fees/defaulters | jq -S "$by_student" >"$work/old.defaulters"
 stop
 
 echo "== the database as $old_version left it is kept aside"
@@ -183,8 +187,8 @@ got=$(api GET "/attendance/sheet?section_id=$section&date=$day" | jq -r --arg s 
 # Every figure the old version showed for a fee ledger and the defaulters list is still
 # shown, with the same value (the new version may show more).
 for what in ledger defaulters; do
-  case $what in ledger) path="/fees/students/$ledger_student/ledger" ;; *) path=/fees/defaulters ;; esac
-  api GET "$path" | jq -S . >"$work/new.$what"
+  case $what in ledger) path="/fees/students/$ledger_student/ledger" order=. ;; *) path=/fees/defaulters order=$by_student ;; esac
+  api GET "$path" | jq -S "$order" >"$work/new.$what"
   jq -n --slurpfile old "$work/old.$what" --slurpfile new "$work/new.$what" '
     def kept(o; n): if (o | type) == "object" then (n | type) == "object" and all(o | keys[]; . as $k | kept(o[$k]; n[$k]))
       elif (o | type) == "array" then (n | type) == "array" and (o | length) == (n | length) and all(range(0; o | length); . as $i | kept(o[$i]; n[$i]))

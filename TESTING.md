@@ -917,8 +917,15 @@ it needs. They are run by us before a release; a school does not need them.
   It has since been run for 24 hours on a real machine, with what it found fixed in
   v0.6.1 (section 13, "Under the hood"): memory that rose until the allocator was capped,
   and 16 refused requests in 1.8 million, for which a likely cause was found and removed.
-  **It has not been run again for 24 hours on the build with those fixes.** A half-hour run
-  that watches the server's memory is part of every change now (CI).
+  It was then run for 24 hours again on that build: memory stayed flat (+3.6 MB an hour),
+  open files and data passed, and five requests (two sign-ins, a sign-out and two screens)
+  were not answered for two minutes while the server was checking a backup and building
+  "Export everything" workbooks nobody was waiting for any more. v0.6.2 moves that work out
+  of the way (a backup, its check and an export now run one at a time, on their own
+  database connections and their own low-priority threads; an export stops when the person
+  has left), and a test fails if signing in takes over two seconds while a backup is
+  checked. **It has not been run for 24 hours on v0.6.2 yet.** A half-hour run that watches
+  the server's memory is part of every change (CI).
 - `scripts/upgrade-test.sh`: a school on 0.4.1 is upgraded in place; every record must
   still be there.
 

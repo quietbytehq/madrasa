@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::background::Turn;
 use crate::{ApiError, AppState};
 
 pub const KEY_SCHEDULE: &str = "backup.schedule";
@@ -316,29 +317,43 @@ pub async fn change_password(
 // ---- backup -------------------------------------------------------------------------------
 
 /// Run a backup now. Records the run and audits it whether it succeeds or fails.
+///
+/// A long job (ADR 0014): it waits for its turn behind an export or another backup, takes
+/// its connections from the background pool and compresses on a thread of its own.
 pub async fn run_backup(
     state: &AppState,
     actor: Actor,
     school_id: Uuid,
     trigger: &str,
 ) -> Result<BackupRun, ApiError> {
-    let mut c = state.pool.acquire().await?;
-    let run = repo::start_run(&mut c, &state.hlc, actor, school_id, trigger).await?;
-    let outcome = produce(state, &mut c, school_id).await;
-    let result = match &outcome {
-        Ok(made) => Ok((made.path.display().to_string(), made.size)),
-        Err(e) => Err(e.message.clone()),
+    let state = state.for_background();
+    // The wait for the turn costs nothing; the thread is made when the work starts.
+    let turn = state.background.turn().await;
+    let making = {
+        let state = state.clone();
+        let trigger = trigger.to_string();
+        move || async move {
+            let _turn = turn;
+            let mut c = state.pool.acquire().await?;
+            let run = repo::start_run(&mut c, &state.hlc, actor, school_id, &trigger).await?;
+            let outcome = produce(&state, &mut c, school_id).await;
+            let result = match &outcome {
+                Ok(made) => Ok((made.path.display().to_string(), made.size)),
+                Err(e) => Err(e.message.clone()),
+            };
+            let run = repo::finish_run(&mut c, &state.hlc, actor, run.id, result).await?;
+            Ok::<_, ApiError>((run, outcome))
+        }
     };
-    let run = repo::finish_run(&mut c, &state.hlc, actor, run.id, result).await?;
-    drop(c);
+    let (run, outcome) = crate::background::apart("madrasa-backup", making).await??;
     let made = outcome?;
     // The check: is what was just written a backup this school could be restored from?
     // A scheduled backup waits for the answer (nobody is waiting for it); "Back up now"
     // answers at once and the check follows behind.
+    let checking = check_and_record(state, actor, school_id, run.id, made);
     if trigger == "scheduled" {
-        return check_and_record(state.clone(), actor, run.id, made).await;
+        return checking.await;
     }
-    let checking = check_and_record(state.clone(), actor, run.id, made);
     tokio::spawn(async move {
         if let Err(e) = checking.await {
             tracing::warn!(error = %e, "the backup check could not be recorded");
@@ -379,29 +394,29 @@ impl Check {
 
 /// Runs on a thread of its own: the check holds a whole copy of the school's records and a
 /// second database connection for as long as a restore takes, and must not sit on the
-/// threads that answer requests.
+/// threads that answer requests. `state` is the background's (`AppState::for_background`).
 async fn check_and_record(
     state: AppState,
     actor: Actor,
+    school_id: Uuid,
     run_id: Uuid,
     made: Made,
 ) -> Result<BackupRun, ApiError> {
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        runtime.block_on(check_and_record_inner(state, actor, run_id, made))
+    crate::background::apart("madrasa-check", move || {
+        check_and_record_inner(state, actor, school_id, run_id, made)
     })
-    .await
-    .map_err(|_| ApiError::internal())?
+    .await?
 }
 
 async fn check_and_record_inner(
     state: AppState,
     actor: Actor,
+    school_id: Uuid,
     run_id: Uuid,
     made: Made,
 ) -> Result<BackupRun, ApiError> {
     let path = made.path.clone();
-    let check = check(state.clone(), made).await;
+    let check = check(&state, school_id, run_id, made).await;
     let (status, message) = check.parts();
     match &check {
         Check::Failed(m) => tracing::error!(file = %path.display(), "backup check FAILED: {m}"),
@@ -423,11 +438,30 @@ async fn check_and_record_inner(
 /// the backup password or the recovery key opens that, and neither is kept on this
 /// computer. What is proven is that the contents are complete and restorable; that the
 /// password opens the file is proven only by a restore.
-async fn check(state: AppState, made: Made) -> Check {
+///
+/// Nobody waits for a check, and it is the heaviest thing a school's server does. So it is
+/// the least urgent of the long jobs (ADR 0014): one check at a time, never while a backup
+/// or an "Export everything" runs, in pieces with a rest after each. A backup that has been
+/// overtaken by a newer one before its turn came is not checked: the newer one is.
+async fn check(state: &AppState, school_id: Uuid, run_id: Uuid, made: Made) -> Check {
+    let _one = state.background.one_check().await;
+    // With the turn in hand no backup is being made: what is newest now stays newest, and
+    // the file is still the one this backup wrote, until the first pause.
+    let mut turn = state.background.turn().await;
+    let newest = match state.pool.acquire().await {
+        Ok(mut c) => repo::last_ok_run(&mut c, school_id).await.ok().flatten(),
+        Err(_) => None,
+    };
+    if newest.is_some_and(|newest| newest.id != run_id) {
+        return Check::Skipped(
+            "A newer backup was made before this one could be checked; that one is checked instead."
+                .into(),
+        );
+    }
     if let Err(why) = file_matches(&made.path, &made.digest).await {
         return Check::Failed(why);
     }
-    verify_dump(state, made.dump, made.counts).await
+    verify_in_turn(state, made.dump, made.counts, &mut turn).await
 }
 
 /// Is the file on the disk, byte for byte, what was written (by its SHA-256)?
@@ -453,7 +487,19 @@ pub async fn verify_dump(
     dump: Vec<u8>,
     counts: std::collections::BTreeMap<String, i64>,
 ) -> Check {
-    match restore_into_scratch(state, dump).await {
+    let state = state.for_background();
+    let _one = state.background.one_check().await;
+    let mut turn = state.background.turn().await;
+    verify_in_turn(&state, dump, counts, &mut turn).await
+}
+
+async fn verify_in_turn(
+    state: &AppState,
+    dump: Vec<u8>,
+    counts: std::collections::BTreeMap<String, i64>,
+    turn: &mut Turn,
+) -> Check {
+    match restore_into_scratch(state, dump, turn).await {
         Ok(found) => {
             let wrong: Vec<String> = counts
                 .iter()
@@ -489,61 +535,92 @@ enum Scratch {
     Failed(String),
 }
 
+/// What the temporary database's connection is told first. PostgreSQL has no priority to
+/// give a connection; these are the settings that keep a test restore out of the way of
+/// the school's own work:
+///
+/// - nothing it commits waits for the disk (and makes no other commit wait with it): the
+///   temporary database is thrown away, and losing it in a power cut loses nothing;
+/// - no helper processes: it never uses more than one processor.
+const OUT_OF_THE_WAY: &str = "SET synchronous_commit = off; \
+     SET max_parallel_workers_per_gather = 0; \
+     SET max_parallel_maintenance_workers = 0";
+
 /// Restore a compressed dump into a new, empty database next to the school's, count what
 /// arrived, and remove the database again whatever happened.
+///
+/// Holds the turn while it works and gives way after every piece (`Turn::give_way`): a
+/// megabyte of records, the making of the tables, the counting. Its connection to the
+/// school's own database (to make and remove the temporary one) is a background connection
+/// and is given back in between.
 async fn restore_into_scratch(
-    state: AppState,
+    state: &AppState,
     dump: Vec<u8>,
+    turn: &mut Turn,
 ) -> Result<std::collections::BTreeMap<String, i64>, Scratch> {
     use sqlx::ConnectOptions;
     fn failed(e: sqlx::Error) -> Scratch {
         Scratch::Failed(e.to_string())
     }
-    let mut admin = state.pool.acquire().await.map_err(failed)?;
-    // Named after this database, so two schools on one server never touch each other's.
-    let home: String = sqlx::query_scalar("SELECT current_database()::text")
-        .fetch_one(&mut *admin)
-        .await
-        .map_err(failed)?;
-    let prefix = format!("{}_check_", home.chars().take(40).collect::<String>());
-    // One left behind by a check that was cut short (power cut, forced stop).
-    let old: Vec<String> =
-        sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname LIKE $1")
-            .bind(format!("{}%", prefix.replace('_', "\\_")))
-            .fetch_all(&mut *admin)
+    let (name, quoted) = {
+        let mut admin = state.pool.acquire().await.map_err(failed)?;
+        // Named after this database, so two schools on one server never touch each other's.
+        let home: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&mut *admin)
             .await
             .map_err(failed)?;
-    for name in old {
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-            name.replace('"', "\"\"")
-        )))
-        .execute(&mut *admin)
-        .await;
-    }
-    let name = format!("{prefix}{}", Uuid::now_v7().simple());
-    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {quoted}")))
-        .execute(&mut *admin)
-        .await
-        .map_err(
-            |e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
-                Some("42501") => Scratch::NotAllowed(e.to_string()),
-                _ => Scratch::Failed(e.to_string()),
-            },
-        )?;
-    let options = (*state.pool.connect_options()).clone().database(&name);
+        let prefix = format!("{}_check_", home.chars().take(40).collect::<String>());
+        // One left behind by a check that was cut short (power cut, forced stop). Never a
+        // running one: there is one check at a time (`Background::one_check`).
+        let old: Vec<String> =
+            sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname LIKE $1")
+                .bind(format!("{}%", prefix.replace('_', "\\_")))
+                .fetch_all(&mut *admin)
+                .await
+                .map_err(failed)?;
+        for name in old {
+            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+                name.replace('"', "\"\"")
+            )))
+            .execute(&mut *admin)
+            .await;
+        }
+        let name = format!("{prefix}{}", Uuid::now_v7().simple());
+        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {quoted}")))
+            .execute(&mut *admin)
+            .await
+            .map_err(
+                |e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
+                    Some("42501") => Scratch::NotAllowed(e.to_string()),
+                    _ => Scratch::Failed(e.to_string()),
+                },
+            )?;
+        (name, quoted)
+    };
+    let options = (*state.pool.connect_options())
+        .clone()
+        .database(&name)
+        .application_name("madrasa backup check");
     let result = async {
+        turn.give_way().await;
         let mut c = options.connect().await.map_err(failed)?;
+        sqlx::raw_sql(OUT_OF_THE_WAY)
+            .execute(&mut c)
+            .await
+            .map_err(failed)?;
         madrasa_db::MIGRATOR
             .run(&mut c)
             .await
             .map_err(|e| Scratch::Failed(e.to_string()))?;
+        turn.give_way().await;
         let mut tx = sqlx::Connection::begin(&mut c).await.map_err(failed)?;
-        repo::restore_stream(&mut tx, archive::decompressor(&dump))
+        repo::restore_paced(&mut tx, archive::decompressor(&dump), turn)
             .await
             .map_err(|e| Scratch::Failed(e.to_string()))?;
         tx.commit().await.map_err(failed)?;
+        turn.give_way().await;
         let counts = repo::table_counts(&mut c)
             .await
             .map_err(|e| Scratch::Failed(e.to_string()))?;
@@ -551,11 +628,13 @@ async fn restore_into_scratch(
         Ok(counts)
     }
     .await;
-    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"
-    )))
-    .execute(&mut *admin)
-    .await;
+    if let Ok(mut admin) = state.pool.acquire().await {
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"
+        )))
+        .execute(&mut *admin)
+        .await;
+    }
     result
 }
 
@@ -1050,6 +1129,8 @@ pub fn is_due(s: &BackupSettings, last_ok: Option<DateTime<Utc>>, now: DateTime<
 /// Background task: once a minute, run the scheduled backup when it is due. A failed attempt
 /// is retried after an hour, not every minute.
 pub fn spawn_scheduler(state: AppState) {
+    // A timer's work is background work: it takes no connection from the requests.
+    let state = state.for_background();
     tokio::spawn(async move {
         let mut last_failure: Option<DateTime<Utc>> = None;
         loop {
