@@ -133,7 +133,6 @@ pub fn run_bounded(memory: madrasa_runtime::memory::Bound) {
     tracing::debug!(closed, "WebView folders made private");
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let shell = Shell {
                 backend: Mutex::new(None),

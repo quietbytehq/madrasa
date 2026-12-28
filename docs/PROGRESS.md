@@ -2976,6 +2976,41 @@ three are fixed in the same pull request, because it cannot be green otherwise.
 3. The check of a backup now takes about twice as long (it rests as long as it works).
    Nobody waits for it; say if the nightly one should run flat out instead.
 
+## In-app updates (ADR 0015)
+
+### 2026-12-28 — Stage 0: the plan
+
+- Asked for: in-app updates for the desktop app (server and client PCs): signed packages
+  from GitHub Releases, Settings → Updates, a verified backup before and migrations after
+  with a way back, client PCs never ahead of their server, install from a file, the three
+  kinds of install, and a notice in the hub's console. Plan first, then one pull request
+  per stage.
+- Done: `docs/adr/0015-in-app-updates.md` (what is decided and why) and
+  `docs/TASKS-UPDATES.md` (the stages as a checklist). Nothing is built yet.
+- Read before deciding, not assumed: the source of `tauri-plugin-updater` 2.14.1 (it can
+  require the version inside the signature, and can rebuild an update from saved metadata,
+  which is what "tonight" and "from a file" rest on); a signature made here with a
+  throwaway key and `tauri signer sign --app-version`, to see the signed line; the
+  project's releases as GitHub lists them (all pre-releases, so `releases/latest` finds
+  none); how migrations, backups, the client's proxy and permissions work today.
+- Decisions the owner may want to change, all in the ADR: a new permission
+  `updates.manage` (Principal and Admin) rather than reusing `settings.manage`; a client
+  PC newer than its server is refused, not only warned; "tonight" is 23:00 on the PC's
+  clock; a `.deb` install is shown a download link, an apt repository is left for later;
+  the package is not passed from the server to its clients over the LAN.
+- For the owner, before a school can use it: make the signing key and add the two secrets
+  and the public key (stage 1 writes the steps into `docs/RELEASING.md`). Until then a
+  build says it cannot check for updates.
+- CI was red on this pull request on one thing that is not its own: an advisory published
+  on 2026-12-26 against `zbus` 5 (RUSTSEC-2026-0724; any local program on the same D-Bus
+  can cut a program off from it; corrected only in zbus 6.9). `zbus` came in through
+  `tauri-plugin-opener` alone, which the desktop shell loaded and nothing in the app ever
+  called, and no 2.x release of that plugin takes zbus 6. The plugin is removed rather than
+  the advisory ignored: `zbus` is no longer built into Madrasa (33 crates fewer in
+  `Cargo.lock`). Tested: the shell builds and its tests pass, `cargo audit`, `cargo deny
+  check` and `pnpm audit --audit-level high` pass. Stage 3 opens the release page with a
+  command of its own, for our own links only.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the
