@@ -238,6 +238,29 @@ export interface AuditEntry {
   at: string;
 }
 
+/** A published hub that is newer than this one (crates/nexus/src/update.rs). */
+export interface HubNewer {
+  version: string;
+  published_at: string | null;
+  notes: string;
+  page: string | null;
+  /** The image with its tag. */
+  image: string;
+  /** `docker pull <image>`. */
+  pull: string;
+}
+
+/** What the hub knows about its own version and newer ones. */
+export interface HubUpdate {
+  version: string;
+  /** Whether this hub looks for new versions at all (NEXUS_UPDATE_CHECK). */
+  looks: boolean;
+  looked_at: string | null;
+  /** Why the last look found nothing out, in the hub's words. */
+  problem: string | null;
+  newer: HubNewer | null;
+}
+
 // ---- endpoints --------------------------------------------------------------------------------
 
 export const hub = {
@@ -328,4 +351,9 @@ export const hub = {
     call<void>(`/users/${id}/password`, "POST", { password }),
 
   audit: (page: number) => call<AuditEntry[]>(`/audit${qs({ page, page_size: 50 })}`),
+
+  /** What the hub knows now about newer versions; asks nobody. */
+  update: () => call<HubUpdate>("/system/update"),
+  /** "Check now": the hub reads the list of releases and answers with what it says. */
+  lookForUpdate: () => call<HubUpdate>("/system/update/look", "POST"),
 };

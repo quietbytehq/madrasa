@@ -90,8 +90,8 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 5: the hub
 
-- [ ] The hub checks published releases daily and on demand; `NEXUS_UPDATE_CHECK=off`.
-- [ ] `GET /api/nexus/v1/system/update` for `nexus.admin`; the console's notice with the
+- [x] The hub checks published releases daily and on demand; `NEXUS_UPDATE_CHECK=off`.
+- [x] `GET /api/nexus/v1/system/update` for `nexus.admin`; the console's notice with the
       `docker pull` command and the Compose lines. Tests. `docs/nexus/deploy.md`.
 
 ## Stage 6: for the people who use it

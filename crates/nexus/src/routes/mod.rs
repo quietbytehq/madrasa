@@ -11,6 +11,7 @@ pub mod reports;
 pub mod schools;
 pub mod setup;
 pub mod sync;
+pub mod system;
 pub mod users;
 
 use crate::HubError;

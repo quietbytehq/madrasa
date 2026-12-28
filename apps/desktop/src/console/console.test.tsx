@@ -4,7 +4,7 @@ import { renderWithProviders } from "@/test/render";
 import { ApiError } from "@/api/client";
 import { Gate } from "./ConsoleApp";
 import { getHubToken, hub, setHubToken } from "./api";
-import type { EscrowOverview, HubSchool, HubUser, Me } from "./api";
+import type { EscrowOverview, HubSchool, HubUpdate, HubUser, Me } from "./api";
 import { brief, cell, groupDigits } from "./format";
 import { HubSessionContext } from "./session";
 import { CorrectionsPage } from "./pages/CorrectionsPage";
@@ -12,6 +12,7 @@ import { EscrowPage } from "./pages/EscrowPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { SchoolsPage } from "./pages/SchoolsPage";
 import { UsersPage } from "./pages/UsersPage";
+import { VersionPage } from "./pages/VersionPage";
 
 vi.mock("./api", async (original) => {
   const real = await original<typeof import("./api")>();
@@ -59,6 +60,27 @@ const gone: HubSchool = {
   leave_reason: "Moving",
 };
 
+/** The hub's own version: nothing newer, and a newer hub published. */
+const upToDate: HubUpdate = {
+  version: "0.6.2-alpha",
+  looks: true,
+  looked_at: "2026-12-28T05:00:00Z",
+  problem: null,
+  newer: null,
+};
+const behind: HubUpdate = {
+  ...upToDate,
+  newer: {
+    version: "0.6.3-alpha",
+    published_at: "2026-12-27T09:00:00Z",
+    notes:
+      "Madrasa updates itself from Settings.\n\n- The hub says when a newer image is published.",
+    page: "https://github.com/quietbytehq/madrasa/releases/tag/v0.6.3-alpha",
+    image: "ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+    pull: "docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+  },
+};
+
 /** Render a page as a signed-in user holding `permissions`. */
 function page(
   ui: React.ReactElement,
@@ -88,6 +110,7 @@ beforeEach(() => {
   vi.mocked(hub.overwrites).mockResolvedValue([]);
   vi.mocked(hub.parked).mockResolvedValue([]);
   vi.mocked(hub.users).mockResolvedValue([admin]);
+  vi.mocked(hub.update).mockResolvedValue(upToDate);
 });
 
 describe("console gate", () => {
@@ -571,6 +594,123 @@ describe("users", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(hub.updateUser).toHaveBeenCalledTimes(2));
     expect(hub.setPassword).not.toHaveBeenCalled();
+  });
+});
+
+describe("hub version", () => {
+  it("shows a newer hub with its notes, the docker pull command and the Compose lines", async () => {
+    vi.mocked(hub.update).mockResolvedValue(behind);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    page(<VersionPage />);
+    expect(await screen.findByTestId("hub-newer")).toHaveTextContent(
+      "Madrasa Nexus 0.6.3-alpha is published",
+    );
+    expect(screen.getByTestId("hub-version")).toHaveTextContent("0.6.2-alpha");
+    expect(screen.getByTestId("hub-notes")).toHaveTextContent(
+      "The hub says when a newer image is published.",
+    );
+    expect(screen.getByTestId("hub-pull")).toHaveTextContent(
+      "docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+    );
+    expect(screen.getByTestId("hub-compose-image")).toHaveTextContent(
+      "NEXUS_IMAGE=ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+    );
+    expect(screen.getByText("docker compose up -d")).toBeInTheDocument();
+    expect(screen.getByText("Make a backup of the hub's database first.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the release page" })).toHaveAttribute(
+      "href",
+      "https://github.com/quietbytehq/madrasa/releases/tag/v0.6.3-alpha",
+    );
+    // The command is copied as it stands; nothing on the page runs or installs anything.
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Copy: docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+      }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      "docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+    );
+    expect(screen.queryByRole("button", { name: /install|update/i })).not.toBeInTheDocument();
+    expect(hub.lookForUpdate).not.toHaveBeenCalled();
+  });
+
+  it("looks when asked, and says so when the hub runs the newest version", async () => {
+    vi.mocked(hub.update).mockResolvedValue({ ...upToDate, looked_at: null });
+    vi.mocked(hub.lookForUpdate).mockResolvedValue(upToDate);
+    page(<VersionPage />);
+    expect(await screen.findByTestId("hub-looked")).toHaveTextContent("Not yet");
+    expect(screen.queryByTestId("hub-newest")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByTestId("hub-newest")).toHaveTextContent(
+      "This hub runs the newest published version.",
+    );
+    expect(screen.queryByTestId("hub-newer")).not.toBeInTheDocument();
+    expect(hub.lookForUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the hub's own words when a look fails, and does not claim to be up to date", async () => {
+    vi.mocked(hub.update).mockResolvedValue({
+      ...upToDate,
+      problem: "GitHub did not give the list of versions (it answered 403).",
+    });
+    page(<VersionPage />);
+    expect(await screen.findByTestId("hub-look-problem")).toHaveTextContent("it answered 403");
+    expect(screen.queryByTestId("hub-newest")).not.toBeInTheDocument();
+  });
+
+  it("says where to look on a hub that is set not to look, and offers no check", async () => {
+    vi.mocked(hub.update).mockResolvedValue({ ...upToDate, looks: false, looked_at: null });
+    page(<VersionPage />);
+    expect(await screen.findByTestId("hub-looks-off")).toHaveTextContent("NEXUS_UPDATE_CHECK=off");
+    expect(screen.getByRole("link", { name: "Madrasa releases on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/quietbytehq/madrasa/releases",
+    );
+    expect(screen.queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("hub-looked")).not.toBeInTheDocument();
+  });
+
+  it("reads in Urdu, with the commands left to right", async () => {
+    vi.mocked(hub.update).mockResolvedValue(behind);
+    page(<VersionPage />, admin.permissions, "ur");
+    expect(await screen.findByTestId("hub-newer")).toHaveTextContent(
+      "مدرسہ نیکسس 0.6.3-alpha جاری ہو گیا ہے",
+    );
+    expect(screen.getByTestId("hub-pull")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByText("پہلے ہب کے ڈیٹابیس کا بیک اپ بنا لیں۔")).toBeInTheDocument();
+  });
+
+  it("tells an administrator on every page, and asks nothing for anyone else", async () => {
+    vi.mocked(hub.setupStatus).mockResolvedValue({
+      needs_setup: false,
+      hub_name: "Gulshan Education Network",
+    });
+    vi.mocked(hub.update).mockResolvedValue(behind);
+    vi.mocked(hub.me).mockResolvedValue(me);
+    setHubToken("session-token");
+    const first = renderWithProviders(<Gate />);
+    const notice = await screen.findByTestId("hub-newer-notice");
+    expect(notice).toHaveTextContent(
+      "Madrasa Nexus 0.6.3-alpha is published. This hub runs 0.6.2-alpha.",
+    );
+    await userEvent.click(within(notice).getByRole("link", { name: "How to update" }));
+    expect(await screen.findByTestId("hub-pull")).toBeInTheDocument();
+    // On the page itself the line above it would only repeat the page.
+    expect(screen.queryByTestId("hub-newer-notice")).not.toBeInTheDocument();
+    first.unmount();
+
+    vi.mocked(hub.update).mockClear();
+    vi.mocked(hub.me).mockResolvedValue({
+      ...me,
+      user: { ...admin, permissions: ["nexus.reports", "nexus.escrow"] },
+    });
+    vi.mocked(hub.reports).mockResolvedValue([]);
+    renderWithProviders(<Gate />);
+    const nav = await screen.findByRole("navigation");
+    expect(within(nav).queryByRole("link", { name: "Hub version" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("hub-newer-notice")).not.toBeInTheDocument();
+    expect(hub.update).not.toHaveBeenCalled();
   });
 });
 

@@ -45,6 +45,8 @@ services:
       # How many reverse proxies stand in front (0: none, the hub is reached directly;
       # 1: Caddy from the https profile, or your own proxy). See .env.example.
       NEXUS_TRUSTED_PROXIES: ${NEXUS_TRUSTED_PROXIES:-0}
+      # "off": the hub does not look for newer versions. It never updates itself either way.
+      NEXUS_UPDATE_CHECK: ${NEXUS_UPDATE_CHECK:-on}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       # Loopback only by default: plain HTTP must not face the internet.

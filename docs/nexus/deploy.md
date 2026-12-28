@@ -108,6 +108,7 @@ Signing in lasts for the browser tab: closing it signs out. Use the console over
 | `NEXUS_PUBLIC_URL` | The address schools use; shown in invitations |
 | `NEXUS_SETUP_TOKEN` | One-time token for first-run setup; generated and logged when empty |
 | `NEXUS_CONSOLE_DIR` | Folder of the web console's files; the image sets it to `/app/console`. Without it the hub serves the API only |
+| `NEXUS_UPDATE_CHECK` | `off`: the hub does not look for newer versions. Default `on`. The hub never updates itself either way (see "When a newer version is published") |
 | `RUST_LOG` | Log level, default `info` |
 
 No secret is written to disk by the hub and none is logged, except the generated setup
@@ -118,9 +119,58 @@ token, once, which is useless after setup.
 - **Back up the database volume** (`nexus-db`). It holds every school's synced copy.
   `docker compose exec db pg_dump -U nexus nexus > nexus-backup.sql` makes a dump.
 - **Upgrade** by pulling a newer image and running `docker compose up -d`; the hub applies
-  its migrations when it starts.
+  its migrations when it starts. The console says when there is a newer one (below).
 - **Health**: `GET /api/nexus/v1/health`; the container reports healthy or unhealthy by
   itself (`docker compose ps`).
+
+### When a newer version is published
+
+The hub **never updates itself**. A hub is replaced by deploying a newer image, when the
+person who looks after it decides to.
+
+What the hub does is tell you. A minute after it starts and once a day from then on, it
+reads the public list of Madrasa's releases on GitHub (`api.github.com`). When a release is
+newer than the hub that is running, head-office administrators (`nexus.admin`) see a line
+at the top of every page of the console, and **Hub version** in the menu shows:
+
+- the version that is running and when the hub last looked, with **Check now**;
+- the newer version, the date it was published and its release notes;
+- the image, the command that fetches it and the lines for Docker Compose, each with a
+  Copy button:
+
+  ```bash
+  docker pull ghcr.io/quietbytehq/madrasa-nexus:<version>
+  ```
+
+  then, in `.env` beside `docker-compose.yml`, `NEXUS_IMAGE=ghcr.io/quietbytehq/madrasa-nexus:<version>`,
+  and:
+
+  ```bash
+  docker compose up -d
+  ```
+
+Back up the database first (above), and upgrade the hub **before** the schools. On Azure and
+Google Cloud, deploy again with the new image as described in those sections.
+
+Nothing on that page installs anything, and no other console user is shown it.
+
+A hub is told about releases of its own kind: the published image carries its release's
+label (`0.6.3-alpha`) and is told about every published release; a hub built from source
+carries a plain number (`0.6.3`) and is told only about releases that are not
+pre-releases.
+
+**What leaves the hub for this:** one request a day to `api.github.com`, which says
+`Madrasa-Nexus/<version>` and nothing else: no hub name, no address of yours beyond the one
+every request on the internet comes from, no school, no person. A release is listed only
+after it has been published, and the Release workflow pushes the image in the same run
+that prepares the release; the registry itself is not asked, so in the rare case that a
+pull answers "not found", the image for that release was not published.
+
+**A hub with no way out to the internet** (or one that should make no request of its own):
+set `NEXUS_UPDATE_CHECK=off`. The hub then asks nobody, the console says that it does not
+look and links to the releases page, and you watch for new versions yourself. A hub that is
+meant to look but cannot reach GitHub says so on the Hub version page and in its log, and
+tries again the next day.
 
 ## The image
 
@@ -269,7 +319,9 @@ Schools keep their own data and their own backups; the hub database is head offi
 **The escrow passphrase** is not in any backup, by design. Keep it written down, away from
 the server.
 
-**Upgrade.** Deploy the newer image tag (Compose: pull and `docker compose up -d`; Azure:
+**Upgrade.** The console's **Hub version** page says when a newer image is published and
+gives its tag ("When a newer version is published", above). Deploy the newer image tag
+(Compose: pull and `docker compose up -d`; Azure:
 deploy again with the new `image`; Google Cloud: change `image_tag` and `terraform apply`).
 The hub applies its own migrations and each school's when it starts. Upgrade the hub
 **before** the schools: a school on a newer version than its hub is told the hub must be

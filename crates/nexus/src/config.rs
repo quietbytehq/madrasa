@@ -22,6 +22,10 @@ pub struct Config {
     /// 0). Decides whether, and how far, `X-Forwarded-For` is believed when attempts are
     /// counted per client address (throttle.rs).
     pub trusted_proxies: usize,
+    /// Whether the hub looks at the public list of releases to tell its administrators
+    /// when a newer hub is published (`NEXUS_UPDATE_CHECK`, on unless set to `off`). It
+    /// never updates itself either way (update.rs).
+    pub update_check: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -75,6 +79,12 @@ impl Config {
             trusted_proxies: var("NEXUS_TRUSTED_PROXIES")
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(0),
+            update_check: !var("NEXUS_UPDATE_CHECK").is_some_and(|v| {
+                matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "off" | "false" | "0" | "no"
+                )
+            }),
         })
     }
 }
@@ -91,6 +101,7 @@ impl std::fmt::Debug for Config {
                 &self.setup_token.as_ref().map(|_| "<redacted>"),
             )
             .field("console_dir", &self.console_dir)
+            .field("update_check", &self.update_check)
             .finish()
     }
 }
@@ -153,6 +164,30 @@ mod tests {
             cfg(&[db, ("NEXUS_PUBLIC_URL", "hub.example.org")]).unwrap_err(),
             ConfigError::BadPublicUrl
         );
+    }
+
+    #[test]
+    fn the_hub_looks_for_new_versions_unless_told_not_to() {
+        let db = ("NEXUS_DATABASE_URL", "postgres://x");
+        assert!(cfg(&[db]).unwrap().update_check);
+        assert!(
+            cfg(&[db, ("NEXUS_UPDATE_CHECK", "on")])
+                .unwrap()
+                .update_check
+        );
+        assert!(
+            cfg(&[db, ("NEXUS_UPDATE_CHECK", " ")])
+                .unwrap()
+                .update_check
+        );
+        for off in ["off", "OFF", "false", "0", "no", " off "] {
+            assert!(
+                !cfg(&[db, ("NEXUS_UPDATE_CHECK", off)])
+                    .unwrap()
+                    .update_check,
+                "{off:?}"
+            );
+        }
     }
 
     #[test]

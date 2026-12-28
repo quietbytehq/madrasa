@@ -2512,6 +2512,39 @@ export const ur: Translation = {
   "hub.activity.school": "کوئی اسکول",
   "hub.activity.newer": "تازہ تر",
   "hub.activity.older": "پرانے",
+
+  // The hub's own version (ADR 0015 §7)
+  "hub.nav.version": "ہب کا ورژن",
+  "hub.version.about":
+    "یہ ہب مدرسہ نیکسس کا کون سا ورژن چلا رہا ہے، اور کیا کوئی نیا ورژن جاری ہوا ہے۔ یہاں سے کچھ انسٹال نہیں ہوتا: ہب کو وہی شخص اپ ڈیٹ کرتا ہے جو اس کے سرور کی دیکھ بھال کرتا ہے۔",
+  "hub.version.running": "یہ ہب چلا رہا ہے",
+  "hub.version.looked": "نیا ورژن آخری بار دیکھا گیا",
+  "hub.version.never": "ابھی تک نہیں",
+  "hub.version.check": "ابھی دیکھیں",
+  "hub.version.newest": "یہ ہب تازہ ترین جاری شدہ ورژن چلا رہا ہے۔",
+  "hub.version.off":
+    "اس ہب کو نئے ورژن نہ دیکھنے پر رکھا گیا ہے (NEXUS_UPDATE_CHECK=off)۔ نئے ورژن یہاں درج ہوتے ہیں:",
+  "hub.version.releases": "GitHub پر مدرسہ کے جاری شدہ ورژن",
+  "hub.version.newer.title": "مدرسہ نیکسس {version} جاری ہو گیا ہے",
+  "hub.version.newer.published": "جاری ہوا: {date}",
+  "hub.version.notes": "نیا کیا ہے",
+  "hub.version.noNotes": "اس ورژن کے ساتھ کوئی تفصیل نہیں لکھی گئی۔",
+  "hub.version.page": "اس ورژن کا صفحہ کھولیں",
+  "hub.version.how": "اس ہب کو کیسے اپ ڈیٹ کریں",
+  "hub.version.how.about":
+    "یہ سطریں اس سرور پر لکھی جاتی ہیں جو ہب چلاتا ہے، اور وہی شخص لکھتا ہے جو اس کی دیکھ بھال کرتا ہے۔ کنسول خود کچھ نہیں بدلتا۔",
+  "hub.version.step.backup": "پہلے ہب کے ڈیٹابیس کا بیک اپ بنا لیں۔",
+  "hub.version.step.pull": "نئی امیج حاصل کریں:",
+  "hub.version.step.compose":
+    "Docker Compose کے ساتھ: یہ سطر docker-compose.yml کے ساتھ رکھی ‎.env‎ فائل میں لکھیں، پھر ہب کو دوبارہ چلائیں۔",
+  "hub.version.step.cloud":
+    "Azure یا Google Cloud پر: اسی امیج کے ساتھ دوبارہ ڈیپلائے کریں، جیسا کہ ہب کی رہنما دستاویز (docs/nexus/deploy.md) میں لکھا ہے۔",
+  "hub.version.step.after":
+    "نیا ہب چلتے ہی اپنا اور ہر اسکول کا ریکارڈ اپنے ورژن کے مطابق کر لیتا ہے۔ ہب کو اسکولوں سے پہلے اپ ڈیٹ کریں۔",
+  "hub.version.copy": "نقل کریں",
+  "hub.version.copied": "نقل ہو گیا۔",
+  "hub.version.notice": "مدرسہ نیکسس {version} جاری ہو گیا ہے۔ یہ ہب {current} چلا رہا ہے۔",
+  "hub.version.notice.open": "اپ ڈیٹ کیسے کریں",
   // Parent app, the school's side (docs/spec.md §17)
   "nav.parentApp": "والدین کی ایپ",
   "pa.title": "والدین کی ایپ",

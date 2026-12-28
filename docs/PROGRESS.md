@@ -3301,6 +3301,66 @@ three are fixed in the same pull request, because it cannot be green otherwise.
     failed request in between would be noticed at the next heartbeat, not before.
   - The hub question asks the hub at that moment. An unreachable hub means no warning.
 
+### 2026-12-28 — Stage 5: the hub says when a newer image is published
+
+- Done:
+  - **The hub never updates itself.** A minute after it starts and once a day it reads the
+    public list of Madrasa's releases (`crates/nexus/src/update.rs`) and remembers the
+    newest one that is newer than itself. `NEXUS_UPDATE_CHECK=off` turns the looking off:
+    such a hub asks nobody, also when "Check now" is asked of it past the console.
+  - `GET /api/nexus/v1/system/update` (what the hub knows; asks nobody) and
+    `POST /api/nexus/v1/system/update/look` ("Check now"), both `nexus.admin` only.
+  - **The console**: a line above every page for administrators ("Madrasa Nexus 0.6.3-alpha
+    is published. This hub runs 0.6.2-alpha. How to update"), and a **Hub version** page:
+    the version running, when the hub last looked, Check now, the newer version with its
+    date and release notes, and what to type on the server, each line with a Copy button:
+    `docker pull ghcr.io/quietbytehq/madrasa-nexus:<version>`, the `NEXUS_IMAGE=` line for
+    Compose's `.env`, `docker compose up -d`; back up first, hub before schools. Nothing on
+    the page installs anything. English and Urdu (24 strings).
+  - The request to GitHub says `Madrasa-Nexus/<version>` and nothing about the hub, its
+    schools or the person asking.
+  - The tag in the command comes from GitHub's list and ends up in a shell, so it is let
+    through only if it could be the tag of an image (letters, digits, `.`, `-`, `_`); a
+    release page is shown as a link only when it is on GitHub under this project.
+  - `docs/nexus/deploy.md`: "When a newer version is published", the setting, what leaves
+    the hub. Compose passes `NEXUS_UPDATE_CHECK` through; `.env.example` names it.
+- Tested:
+  - The rule, 9 tests: the newest published hub is named with its image and command;
+    nothing when the hub runs the newest or something newer; a draft is not published; a
+    hub of a plain version is not told about pre-releases; a tag with `;`, `$( )`,
+    backticks, a space or a line break never reaches the command; a page elsewhere is not
+    a link; long notes are cut at a character; a hub that does not look asks nobody.
+  - The routes against a real hub on PostgreSQL, with the test's own list of releases on
+    this machine, 5 tests: an administrator is told, with the image, the command, the
+    notes and the page, and the hub's own question afterwards asks nobody again; the
+    request carried no hub name, address, user, session or cookie; a hub on the newest
+    version is told so; reports-only, escrow-only, a user with nothing and nobody signed
+    in are refused on both routes and made the hub ask nobody; a hub told not to look asks
+    nobody; a refused list (403), a list that is not a list and an unreachable list each
+    say why in plain words, claim nothing, and keep what an earlier look found.
+  - The setting (`NEXUS_UPDATE_CHECK`: on unless `off`, `false`, `0` or `no`).
+  - The console, 6 tests: the page with a newer hub (commands, notes, link, Copy puts the
+    command on the clipboard, no button that installs); Check now; the hub's own words
+    when a look failed, without claiming to be up to date; a hub set not to look; Urdu,
+    with the commands left to right; the line above every page for an administrator, and
+    no question asked at all for a user who is not one.
+  - In a browser against the real hub (10 tests in the console project pass): the hub
+    started with `NEXUS_UPDATE_CHECK=off` says so, offers no check and answers the same
+    past the console; the announced newer hub fits and keeps its contrast at 1366×768 in
+    English and Urdu, light and dark, with no accessibility finding; the Hub version page
+    is in the console's Urdu and dark sweep.
+  - **Against the real GitHub, once, by hand from this machine** (a test kept out of the
+    suite, `the_real_list_can_be_read`): the hub's own client read the real list over TLS
+    and named `0.6.2-alpha` as the newest published, with
+    `docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.2-alpha`.
+  - The hub's whole suite (65 tests) and the frontend's (322) pass.
+- **Not proven here:** a running container that is one release behind seeing the notice
+  from the real list (there is no release newer than 0.6.2-alpha to see), and the pull
+  itself. The registry is not asked whether the image exists: a published release is
+  taken to have one, because the Release workflow pushes it in the same run.
+- The browser tests' hub and the manual's screenshot hub are started with
+  `NEXUS_UPDATE_CHECK=off`, so neither goes out to the internet.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

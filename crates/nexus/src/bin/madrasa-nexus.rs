@@ -5,6 +5,8 @@
 //! - `NEXUS_BIND` address to bind, default `0.0.0.0:4780`; or `PORT` (Cloud Run, Container Apps)
 //! - `NEXUS_PUBLIC_URL` the address schools use, shown in invitations
 //! - `NEXUS_SETUP_TOKEN` one-time token for first-run setup (generated and printed if unset)
+//! - `NEXUS_UPDATE_CHECK` set to `off` and the hub does not look for newer versions (it
+//!   never updates itself either way)
 //! - `RUST_LOG` tracing filter, default `info`
 //! - `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` (Linux) when set, the hub leaves that
 //!   setting of the allocator alone instead of bounding it itself (ADR 0012)
@@ -91,8 +93,11 @@ async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
         // stops working as soon as setup is done. Set NEXUS_SETUP_TOKEN to choose your own.
         tracing::warn!("first-run setup is open; setup token: {token}");
     }
+    let updates = state.updates.clone();
     let (addr, fut) = server::bind(config.bind, state, shutdown_signal()).await?;
     tracing::info!(%addr, version = madrasa_nexus::VERSION, "madrasa-nexus listening");
+    // Only tells the console when a newer hub is published; changes nothing by itself.
+    updates.start(madrasa_nexus::VERSION);
     fut.await?;
     Ok(())
 }

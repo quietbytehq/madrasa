@@ -265,7 +265,7 @@ test.describe("hub console", () => {
     ] as const) {
       const { page, context } = await openConsole(browser, { lang, theme });
       await expect(page.locator("html")).toHaveAttribute("dir", lang === "ur" ? "rtl" : "ltr");
-      for (const route of ["/schools", "/reports", "/escrow", "/users", "/activity"]) {
+      for (const route of ["/schools", "/reports", "/escrow", "/users", "/activity", "/version"]) {
         await page.goto(`${URLS.hub}${route}`);
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
         await page.waitForLoadState("networkidle");
@@ -284,4 +284,82 @@ test.describe("hub console", () => {
     }
     expect(problems).toEqual({});
   });
+
+  // The hub's own version (ADR 0015 §7). The test's hub is told not to look
+  // (NEXUS_UPDATE_CHECK=off in scripts/e2e.sh), so no test goes out to the internet.
+  test("hub version: a hub told not to look says so, and asks nobody", async ({ browser }) => {
+    const { page, context } = await openConsole(browser);
+    await expect(page.getByTestId("hub-newer-notice")).toHaveCount(0);
+    await page.getByRole("link", { name: "Hub version" }).click();
+    await expect(page.getByTestId("hub-version")).toHaveText(/^\d+\.\d+\.\d+/);
+    await expect(page.getByTestId("hub-looks-off")).toContainText("NEXUS_UPDATE_CHECK=off");
+    await expect(page.getByRole("button", { name: "Check now" })).toHaveCount(0);
+    // The hub answers the same to a request made past the console.
+    const token = await page.evaluate(() => sessionStorage.getItem("madrasa.nexus.session"));
+    const looked = await page.request.post(`${URLS.hub}/api/nexus/v1/system/update/look`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(looked.status()).toBe(200);
+    expect(await looked.json()).toMatchObject({ looks: false, looked_at: null, newer: null });
+    const nobody = await page.request.get(`${URLS.hub}/api/nexus/v1/system/update`);
+    expect(nobody.status()).toBe(401);
+    await context.close();
+  });
+
+  for (const lang of ["en", "ur"] as const) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`hub version: a newer hub is announced with the docker pull command (${lang}, ${theme})`, async ({
+        browser,
+      }) => {
+        // What the hub would say after its daily look; the screens are the real console.
+        const says = {
+          version: "0.6.2-alpha",
+          looks: true,
+          looked_at: "2026-12-28T05:00:00Z",
+          problem: null,
+          newer: {
+            version: "0.6.3-alpha",
+            published_at: "2026-12-27T09:00:00Z",
+            notes:
+              "## Updates\n\n- Madrasa updates itself from Settings → Updates.\n- The hub says when a newer image is published.\n\nاردو میں بھی۔",
+            page: "https://github.com/quietbytehq/madrasa/releases/tag/v0.6.3-alpha",
+            image: "ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+            pull: "docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+          },
+        };
+        const { page, context } = await openConsole(browser, {
+          lang,
+          theme,
+          before: (context) =>
+            context.route("**/api/nexus/v1/system/update", (route) =>
+              route.fulfill({ json: says }),
+            ),
+        });
+        const notice = page.getByTestId("hub-newer-notice");
+        await expect(notice).toContainText("0.6.3-alpha");
+        if (lang === "en") {
+          await expect(notice).toHaveText(
+            "Madrasa Nexus 0.6.3-alpha is published. This hub runs 0.6.2-alpha.How to update",
+          );
+        }
+        expect(await clippedText(page)).toEqual([]);
+        expect(await lowContrast(page)).toEqual([]);
+        await notice.getByRole("link").click();
+        await expect(page.getByTestId("hub-pull")).toHaveText(
+          "docker pull ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+        );
+        await expect(page.getByTestId("hub-compose-image")).toHaveText(
+          "NEXUS_IMAGE=ghcr.io/quietbytehq/madrasa-nexus:0.6.3-alpha",
+        );
+        await expect(page.getByTestId("hub-notes")).toContainText(
+          "The hub says when a newer image is published.",
+        );
+        await expect(notice).toHaveCount(0);
+        expect(await clippedText(page)).toEqual([]);
+        expect(await lowContrast(page)).toEqual([]);
+        expect(await a11yProblems(page, `/version ${lang} ${theme}`)).toEqual([]);
+        await context.close();
+      });
+    }
+  }
 });

@@ -190,6 +190,14 @@ version, the notes and the exact commands (`docker pull
 ghcr.io/quietbytehq/madrasa-nexus:<version>` and the Compose lines from
 `docs/nexus/deploy.md`).
 
+As built: `GET /api/nexus/v1/system/update` answers from what the hub already knows and
+asks nobody; `POST /api/nexus/v1/system/update/look` is "Check now" (both `nexus.admin`).
+The hub trusts the list of releases for the fact that an image exists (the Release
+workflow pushes the image in the run that prepares the release, and a release is listed
+only once published) and does not ask the registry. The tag in the command comes from
+that list and is let through only if it could be the tag of an image, because a person
+copies the command into a shell.
+
 ### 8. Stages, one pull request each
 
 | Stage | What | Proven by |

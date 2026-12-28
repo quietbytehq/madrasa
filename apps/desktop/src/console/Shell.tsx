@@ -1,5 +1,6 @@
 import {
   Building2,
+  CircleArrowUp,
   FileBarChart,
   KeyRound,
   LockKeyhole,
@@ -10,11 +11,12 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { BrandMark } from "@/components/brand/Brand";
-import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ChangePasswordDialog } from "@/layout/ChangePasswordDialog";
 import { useI18n } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import { cn } from "@/lib/cn";
+import { useAsync } from "@/lib/useAsync";
 import { hub } from "./api";
 import type { HubPermission } from "./api";
 import { LanguageSwitch } from "./LanguageSwitch";
@@ -25,6 +27,7 @@ import { EscrowPage } from "./pages/EscrowPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { SchoolsPage } from "./pages/SchoolsPage";
 import { UsersPage } from "./pages/UsersPage";
+import { VersionPage } from "./pages/VersionPage";
 
 interface Page {
   path: string;
@@ -79,7 +82,41 @@ const PAGES: Page[] = [
     needs: ["nexus.admin"],
     element: <ActivityPage />,
   },
+  {
+    path: "/version",
+    label: "hub.nav.version",
+    icon: CircleArrowUp,
+    needs: ["nexus.admin"],
+    element: <VersionPage />,
+  },
 ];
+
+/**
+ * For administrators, above every page: a newer hub is published. The hub looks once a
+ * day by itself; this only asks the hub what it already knows.
+ */
+function NewerNotice() {
+  const { t } = useI18n();
+  const { pathname } = useLocation();
+  const update = useAsync(() => hub.update(), []);
+  const newer = update.data?.newer;
+  if (!newer || pathname === "/version") return null;
+  return (
+    <div
+      role="status"
+      data-testid="hub-newer-notice"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-selection px-4 py-1.5 text-sm text-text"
+    >
+      <CircleArrowUp className="h-4 w-4 shrink-0 text-blue" aria-hidden />
+      <span>
+        {t("hub.version.notice", { version: newer.version, current: update.data!.version })}
+      </span>
+      <Link to="/version" className="font-medium text-blue underline">
+        {t("hub.version.notice.open")}
+      </Link>
+    </div>
+  );
+}
 
 export function Shell() {
   const { t } = useI18n();
@@ -160,6 +197,7 @@ export function Shell() {
             <LogOut className="h-4 w-4 rtl:-scale-x-100" aria-hidden />
           </button>
         </header>
+        {can("nexus.admin") && <NewerNotice />}
         {/* Reachable from the keyboard so that a long page (the activity list) can be scrolled. */}
         <main tabIndex={0} className="min-h-0 flex-1 overflow-y-auto p-4">
           {pages.length === 0 ? (

@@ -183,6 +183,7 @@ impl LiveHub {
             setup_token: Some("test-setup-token".into()),
             console_dir: None,
             trusted_proxies: 0,
+            update_check: false,
         };
         let (state, _) = HubState::new(pool, &config).await.unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();

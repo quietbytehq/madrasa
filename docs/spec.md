@@ -1933,6 +1933,8 @@ Base path `/api/nexus/v1`; errors use the shape of §6.
 | PATCH | `/users/{id}` | `nexus.admin` | `{ full_name?, email?, permissions?, is_active? }`; disabling ends the user's sessions; the last active administrator cannot be disabled or lose `nexus.admin` (409) |
 | POST | `/auth/password` | session (any console user) | Change one's own password: `{ current_password, new_password }` → 204. The same rules as a school login (§12 `/auth/password`): the new one at least 10 characters and different; a wrong current password is a 400, counts as a failed login and locks the account after five (423 from then on, for 15 minutes); the session it was changed from stays, every other session of the user ends; audited as `password_changed` |
 | POST | `/users/{id}/password` | `nexus.admin`, for **another** user | An administrator's reset: `{ password }` sets a new password, clears a lock, ends every session of that user; audited as `password_reset`. For one's own id it is refused (400): that goes through `/auth/password`, with the current password |
+| GET | `/system/update` | `nexus.admin` | What the hub knows about newer published hubs: `{ version, looks, looked_at, problem, newer: { version, published_at, notes, page, image, pull } \| null }`. Asks nobody (§20.2) |
+| POST | `/system/update/look` | `nexus.admin` | "Check now": reads the public list of releases and answers the same. Reads nothing when `NEXUS_UPDATE_CHECK=off` |
 | GET | `/audit` | `nexus.admin` | Hub audit log, newest first (`page`, `page_size`) |
 
 First-run setup is guarded by a one-time token: `NEXUS_SETUP_TOKEN` when set, otherwise one

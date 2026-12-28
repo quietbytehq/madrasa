@@ -83,6 +83,7 @@ start_hub() { # start_hub <db> <port>
   NEXUS_DATABASE_URL=$(db_url "$1") NEXUS_BIND="127.0.0.1:$2" \
     NEXUS_PUBLIC_URL="http://127.0.0.1:$2" NEXUS_SETUP_TOKEN="manual-setup-token" \
     NEXUS_CONSOLE_DIR="$root/apps/desktop/dist-console" RUST_LOG=warn \
+    NEXUS_UPDATE_CHECK=off \
     "$bin/madrasa-nexus" >"$work/hub-$2.log" 2>&1 &
   pids+=($!)
   wait_for "http://127.0.0.1:$2/api/nexus/v1/health"
