@@ -166,7 +166,15 @@ child that is not theirs.
   pin its fingerprint at first connection, which a person compares by eye.
 - No key is written in the code. The demo school and the demo network create their own
   random keys; their only fixed secrets are the passwords the tester types.
-- Only audited crates do the work (`argon2`, `aes-gcm`, `x25519-dalek`, `sha2`, `rustls`).
+- **Updates** (ADR 0015): every installer is signed in the Release workflow with an
+  Ed25519 key (minisign format) that only the repository's owner holds, as two GitHub
+  secrets; the public key is built into the app. The app verifies the signature over the
+  whole file, and that the version the signature names is the one offered, before
+  anything is installed, for a download and for a file from a memory stick alike
+  (`minisign-verify`, and the Tauri updater plugin for the download). The key is in no
+  repository, no log and no CI run; CI and the tests make throwaway keys.
+- Only audited crates do the work (`argon2`, `aes-gcm`, `x25519-dalek`, `sha2`, `rustls`,
+  `minisign-verify`).
 
 ### 4.7 Input handling
 
@@ -182,6 +190,26 @@ child that is not theirs.
 - **PDFs**: every value is written into the Typst source as an escaped string literal;
   tests typeset reports, vouchers and report cards whose names try to break out.
 - **The app's screens**: React escapes everything; no place sets HTML from data.
+
+### 4.8 Updates
+
+Reviewed while it was built (ADR 0015), not by a second person.
+
+- **What is installed**: only a package whose signature verifies against the built-in
+  public key and names the offered version. Unsigned, signed with another key, altered,
+  of another version or of another kind of install: refused, with tests for each. The
+  release list and the manifest are not trusted for this; they only say where to look.
+- **Who may install**: `updates.manage` (principal and administrators), asked of the
+  school's API with the person's own session before every step that changes anything; the
+  shell takes no window's word for it. Tested per role.
+- **Order**: a client PC that is newer than its school server is refused by its own
+  proxy in the backend, not by a screen.
+- **What leaves the PC**: a request for the public list of releases on GitHub and the
+  download, carrying the program's name and version and nothing about the school, the PC
+  or the person. The hub's daily look is the same, and can be switched off.
+- **The hub**: installs nothing. The command it shows is built from a tag in GitHub's
+  list; the tag is let through only if it could be the tag of an image, so that nothing
+  else can end up in a line a person copies into a shell.
 
 ## 5. Remaining risks
 
@@ -220,8 +248,21 @@ Ordered by how much they matter for a pilot.
 12. **A backup password in the wrong hands** opens every backup, and a crafted backup
     restored by someone who knows it can put any rows into the database (restore is meant
     to replace everything). Only administrators can restore.
-13. **Installers are not signed**, so nothing proves a download is ours (Windows also warns).
+13. **Installers carry no operating-system signature**, so Windows still warns at an install
+    by hand. From the first release made with the update key, every installer has a `.sig`
+    file beside it and an install checks each update against the key built into it (§4.8);
+    the first install by hand is checked by nothing, unless a person checks the `.sig`
+    with minisign themselves.
 14. **Unmaintained indirect dependencies** (§4.1) and Typst's citation parser stay until
     their upstreams move.
 15. **A parent's phone number that already has an account** is confirmed as such to someone
     holding a valid, unused access code for another child. The code is the gate.
+16. **One key signs every update.** Whoever holds the update key and its password, and can
+    publish a release in the repository, can put a program on every school PC that
+    updates itself. The key is the owner's alone (docs/RELEASING.md). There is no second
+    key, and no tried way to replace a lost or leaked one except a release that every
+    school installs by hand.
+17. **In-app updates have not yet been through a real update on a real PC.** The rules are
+    tested; the Windows installer started by Madrasa, a real download, and two real PCs in
+    the wrong order are not (TESTING.md §14). Until they have been, update a pilot school
+    with someone present who can restore a backup.
