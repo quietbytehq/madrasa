@@ -3063,6 +3063,11 @@ three are fixed in the same pull request, because it cannot be green otherwise.
     one refused. (In an Ubuntu 24.04 container: 22.04, which the installers are built on
     for the sake of older systems, has no `minisign` package. The first run of this step
     failed on exactly that.)
+  - On Windows the desktop crate's tests did not start at all (`STATUS_ENTRYPOINT_NOT_FOUND`):
+    they now start a mock Tauri app, and a Windows program that does needs the manifest
+    asking for version 6 of the common controls, which tauri-build gives to the app's
+    binary only. `build.rs` now hands the manifest to the linker for every program of the
+    crate (Tauri's own way for its tests), and CI checks that the built app still carries it.
 - Not tested, and why: the Release workflow's new steps with the real key, which only the
   owner has; they run the same scripts CI runs, and the first manual run of the workflow
   after the key is set up is the check (`docs/RELEASING.md`, step 5).

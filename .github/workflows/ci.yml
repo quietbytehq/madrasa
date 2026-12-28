@@ -524,6 +524,24 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build installers (unsigned)
         run: pnpm --filter madrasa-desktop tauri build --bundles ${{ matrix.bundles }}
+      # build.rs hands the Windows manifest (common controls 6) to the linker, so that this
+      # crate's test programs get it as well as the app. Madrasa does not start on Windows
+      # without it, so the built program is looked at, not assumed.
+      - name: The Windows program carries its manifest
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          found=0
+          for exe in target/release/madrasa-desktop.exe target/release/Madrasa.exe; do
+            [ -f "$exe" ] || continue
+            found=$((found + 1))
+            if ! grep -a -q 'Microsoft.Windows.Common-Controls' "$exe"; then
+              echo "$exe has no application manifest" >&2
+              exit 1
+            fi
+            echo "$exe carries the manifest"
+          done
+          test "$found" -ge 1
       # The update packages' signing and manifest (ADR 0015), on the real installers, with
       # the scripts the Release workflow runs. The key is made here for this one run and is
       # gone with the runner; the project's key is never in CI.
