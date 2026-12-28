@@ -546,24 +546,30 @@ jobs:
           jq -e --argjson n "${#packages[@]}" --arg v "$version" '.version == $v and (.platforms | length) == $n' "$RUNNER_TEMP/latest.json" > /dev/null
           jq '.platforms |= map_values(.signature |= (.[0:16] + "…"))' "$RUNNER_TEMP/latest.json"
           if [ "$RUNNER_OS" = "Linux" ]; then
-            # The two halves of the key are told to be a pair, and every installer answers
-            # to its signature under minisign itself, the tool the format comes from.
-            sudo apt-get install -y -qq minisign > /dev/null
-            scripts/check-update-key.sh
+            # Every installer answers to its signature under minisign itself, the tool the
+            # format comes from, and a file changed after signing does not. Ubuntu 22.04,
+            # which this job builds on, has no minisign package, so it runs in a 24.04
+            # container. (That the two halves of a key are a pair is checked where the
+            # release's scripts are tested, in the Linux Rust job.)
             key_line=$(printf '%s' "$UPDATE_PUBLIC_KEY" | base64 -d | sed -n 2p)
-            for package in "${packages[@]}"; do
-              base64 -d "$package.sig" > "$RUNNER_TEMP/one.minisig"
-              minisign -V -q -P "$key_line" -m "$package" -x "$RUNNER_TEMP/one.minisig"
-              echo "verified $(basename "$package")"
-            done
-            # And a file changed after signing does not.
-            cp "${packages[0]}" "$RUNNER_TEMP/changed"
-            printf 'x' >> "$RUNNER_TEMP/changed"
-            base64 -d "${packages[0]}.sig" > "$RUNNER_TEMP/one.minisig"
-            if minisign -V -q -P "$key_line" -m "$RUNNER_TEMP/changed" -x "$RUNNER_TEMP/one.minisig" 2> /dev/null; then
-              echo "a changed installer was accepted" >&2
-              exit 1
-            fi
+            docker run --rm -e KEY_LINE="$key_line" -v "$PWD/target/release/bundle:/bundle:ro" ubuntu:24.04 bash -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends minisign > /dev/null
+              found=0
+              while IFS= read -r package; do
+                base64 -d "$package.sig" > /tmp/one.minisig
+                minisign -V -q -P "$KEY_LINE" -m "$package" -x /tmp/one.minisig
+                echo "verified $(basename "$package")"
+                cp "$package" /tmp/changed
+                printf x >> /tmp/changed
+                if minisign -V -q -P "$KEY_LINE" -m /tmp/changed -x /tmp/one.minisig 2> /dev/null; then
+                  echo "a changed $(basename "$package") was accepted" >&2
+                  exit 1
+                fi
+                found=$((found + 1))
+              done < <(find /bundle -type f \( -name "*.AppImage" -o -name "*.deb" \))
+              test "$found" -ge 2'
           fi
           # The signatures are not part of what is checked next (the .deb's install).
           find target/release/bundle -type f -name '*.sig' -delete

@@ -3059,7 +3059,10 @@ three are fixed in the same pull request, because it cannot be green otherwise.
     pair that does not match, a wrong password, and junk in either place; the manifest
     script with a signature of another version, of another file, and none at all.
   - CI's desktop builds sign the real installers on Linux and Windows with a key made for
-    the run, write the manifest, and on Linux verify each with `minisign`.
+    the run, write the manifest, and on Linux verify each with `minisign` and see a changed
+    one refused. (In an Ubuntu 24.04 container: 22.04, which the installers are built on
+    for the sake of older systems, has no `minisign` package. The first run of this step
+    failed on exactly that.)
 - Not tested, and why: the Release workflow's new steps with the real key, which only the
   owner has; they run the same scripts CI runs, and the first manual run of the workflow
   after the key is set up is the check (`docs/RELEASING.md`, step 5).
