@@ -82,11 +82,11 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 4: order
 
-- [ ] The client's proxy keeps the server's version from its heartbeat and reports it.
-- [ ] A client newer than its server is refused by its proxy; nothing queued is sent. Test.
-- [ ] A client older than its server is prompted; offered exactly its server's version,
+- [x] The client's proxy keeps the server's version from its heartbeat and reports it.
+- [x] A client newer than its server is refused by its proxy; nothing queued is sent. Test.
+- [x] A client older than its server is prompted; offered exactly its server's version,
       online or from a file. Tests.
-- [ ] A school joined to a hub with an older version is told before installing.
+- [x] A school joined to a hub with an older version is told before installing.
 
 ## Stage 5: the hub
 

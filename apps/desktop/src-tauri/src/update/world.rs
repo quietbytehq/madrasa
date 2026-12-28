@@ -43,16 +43,21 @@ impl Real {
         Real { app, key, http }
     }
 
-    /// The API on this PC (on a client PC: its proxy to the school server), if it is up.
-    fn api(&self) -> Option<String> {
+    /// The service on this PC (on a client PC: its proxy to the school server), if it is up.
+    fn service(&self) -> Option<String> {
         let shell = self.app.try_state::<Shell>()?;
         let url = shell
             .backend
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()?
-            .base_url_now()?;
-        Some(format!("{url}/api/v1"))
+            .base_url_now();
+        url
+    }
+
+    /// Its API.
+    fn api(&self) -> Option<String> {
+        Some(format!("{}/api/v1", self.service()?))
     }
 
     async fn ask(
@@ -74,6 +79,16 @@ impl Real {
     }
 }
 
+/// A client PC's place, from what its proxy says about the school server (`None`: the
+/// proxy did not answer).
+fn client_of(proxy_status: Option<&serde_json::Value>) -> Place {
+    let server = proxy_status
+        .and_then(|s| s.get("server_version"))
+        .and_then(|v| v.as_str())
+        .and_then(Version::parse);
+    Place::Client { server }
+}
+
 /// The API's own words for a refusal (`{"error": {"message": …}}`).
 fn said(body: &serde_json::Value) -> Option<String> {
     Some(body.get("error")?.get("message")?.as_str()?.to_string())
@@ -90,15 +105,29 @@ impl World for Real {
             if config.mode != Mode::Client {
                 return Some(Place::Records);
             }
-            // Through the proxy, so it is the school server that answers.
-            let server = match self.ask("/system/features", None).await {
-                Some((status, body)) if status.is_success() => body
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .and_then(Version::parse),
+            // This PC's own proxy says what the school server told it at its last
+            // heartbeat. It answers this also when it refuses everything else because this
+            // PC is ahead of the server.
+            let status = match self.service() {
+                Some(service) => self
+                    .http
+                    .get(format!(
+                        "{service}{}/status",
+                        madrasa_api::outbox::LOCAL_PREFIX
+                    ))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .ok(),
+                None => None,
+            };
+            let status = match status {
+                Some(answer) if answer.status().is_success() => {
+                    answer.json::<serde_json::Value>().await.ok()
+                }
                 _ => None,
             };
-            Some(Place::Client { server })
+            Some(client_of(status.as_ref()))
         })
     }
 
@@ -314,5 +343,39 @@ impl World for Real {
     fn restart(&self) {
         tracing::info!("restarting");
         self.app.restart();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_client_knows_its_servers_version_only_from_what_its_proxy_heard() {
+        let server = |status: Option<serde_json::Value>| match client_of(status.as_ref()) {
+            Place::Client { server } => server.map(|v| v.number()),
+            Place::Records => panic!("a client"),
+        };
+        assert_eq!(
+            server(Some(
+                json!({ "link": "connected", "server_version": "0.7.1" })
+            )),
+            Some("0.7.1".into())
+        );
+        // Ahead of the server, the proxy refuses everything else and still says this.
+        assert_eq!(
+            server(Some(
+                json!({ "order": "client_newer", "server_version": "0.6.0-alpha" })
+            )),
+            Some("0.6.0".into())
+        );
+        // Out of reach, or not heard yet: not known, and nothing is guessed.
+        assert_eq!(
+            server(Some(json!({ "link": "offline", "server_version": null }))),
+            None
+        );
+        assert_eq!(server(Some(json!({ "link": "connected" }))), None);
+        assert_eq!(server(None), None);
     }
 }

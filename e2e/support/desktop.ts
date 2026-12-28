@@ -13,6 +13,8 @@ export interface DesktopOptions {
   viewport?: { width: number; height: number };
   /** What the shell says about updates; by default a PC that is up to date. */
   update?: Partial<ShellUpdate>;
+  /** Done to the browser context before the app's page opens (routes a test answers itself). */
+  before?: (context: BrowserContext) => Promise<unknown>;
 }
 
 /** The shell's `update_status` (apps/desktop/src/app/updates.ts), as far as the tests set it. */
@@ -69,6 +71,7 @@ export async function openDesktop(
     route = "/",
     viewport,
     update = {},
+    before,
   }: DesktopOptions = {},
 ): Promise<{ page: Page; context: BrowserContext }> {
   const context = await browser.newContext({
@@ -208,6 +211,7 @@ export async function openDesktop(
     },
     { token, lang, theme, api, client, update },
   );
+  await before?.(context);
   const page = await context.newPage();
   await page.goto(`${URLS.desktop}${route}`);
   return { page, context };

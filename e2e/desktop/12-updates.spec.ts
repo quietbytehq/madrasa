@@ -143,4 +143,96 @@ test.describe("Updates", () => {
       });
     }
   }
+
+  // ---- the order between a school server and its client PCs (ADR 0015 §4) ----------------
+  // What this PC's own proxy says about the two versions is the test's; the screens are real.
+
+  /** This PC's proxy, saying how it stands beside the school server. */
+  const proxySays = (order: "same" | "client_older" | "client_newer", server: string) => ({
+    link: "connected",
+    since: "2026-12-28T05:00:00Z",
+    last_contact: "2026-12-28T05:00:00Z",
+    waiting: order === "client_newer" ? 2 : 0,
+    needs_sign_in: false,
+    program: "0.6.2-alpha",
+    server_version: server,
+    order,
+    items: [],
+    failed: [],
+    overwritten: [],
+    notices: [],
+    sent: [],
+  });
+
+  for (const lang of ["en", "ur"] as const) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`a PC ahead of its school server is told which PC to update (${lang}, ${theme})`, async ({
+        browser,
+      }) => {
+        let says = proxySays("client_newer", "0.6.1");
+        const { page, context } = await openDesktop(browser, {
+          route: "/",
+          lang,
+          theme,
+          viewport: { width: 1366, height: 768 },
+          before: (context) =>
+            context.route("**/__madrasa/outbox/status", (route) => route.fulfill({ json: says })),
+        });
+        const stopped = page.getByTestId("ahead-of-server");
+        await expect(stopped).toBeVisible();
+        // Nothing of the app is offered behind it: no menu, no sign-in form.
+        await expect(page.getByRole("navigation")).toHaveCount(0);
+        await expect(page.getByRole("textbox")).toHaveCount(0);
+        if (lang === "en") {
+          await expect(page.getByTestId("ahead-versions")).toHaveText(
+            "This PC runs Madrasa 0.6.2. The school server runs Madrasa 0.6.1.",
+          );
+          await expect(stopped).toContainText(
+            "on the school server, open Madrasa, go to Settings → Updates and install version 0.6.2",
+          );
+          await expect(page.getByTestId("ahead-waiting")).toContainText(
+            "still waiting to be sent: 2. They are kept",
+          );
+        } else {
+          await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+          await expect(stopped).toContainText("یہ کمپیوٹر اسکول سرور سے نیا ہے");
+        }
+        expect(await clippedText(page)).toEqual([]);
+        expect(await lowContrast(page)).toEqual([]);
+
+        // The school server is updated: the app comes back by itself.
+        says = proxySays("same", "0.6.2");
+        await expect(stopped).toHaveCount(0, { timeout: 15_000 });
+        await expect(page.getByRole("navigation").first()).toBeVisible();
+        await context.close();
+      });
+    }
+  }
+
+  test("a PC behind its school server is told in the frame, and Settings says which version", async ({
+    browser,
+  }) => {
+    const { page, context } = await openDesktop(browser, {
+      route: "/",
+      update: { place: "client" },
+      before: (context) =>
+        context.route("**/__madrasa/outbox/status", (route) =>
+          route.fulfill({ json: proxySays("client_older", "0.6.3") }),
+        ),
+    });
+    const notice = page.getByTestId("update-notice");
+    await expect(notice).toContainText(
+      "The school server runs Madrasa 0.6.3; this PC still runs 0.6.2. Update this PC.",
+    );
+    // It keeps working: the app is there under the notice.
+    await expect(page.getByRole("navigation").first()).toBeVisible();
+    await notice.getByRole("link", { name: "Update this PC" }).click();
+    await expect(page.getByTestId("update-server")).toHaveText("0.6.3");
+    await expect(page.getByTestId("update-behind")).toContainText(
+      "Choose Check now to get version 0.6.3, or install it from a file.",
+    );
+    expect(await clippedText(page)).toEqual([]);
+    expect(await lowContrast(page)).toEqual([]);
+    await context.close();
+  });
 });

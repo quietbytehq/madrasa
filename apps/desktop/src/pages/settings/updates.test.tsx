@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/render";
 import { api } from "@/api/endpoints";
 import { SessionProvider } from "@/app/session";
-import type { UserSummary } from "@/api/types";
+import type { OutboxStatus, UserSummary } from "@/api/types";
+import { useConnection, type Connection } from "@/app/connection";
 import { DEFAULT_SCHOOL } from "@/lib/school";
 import { UpdateNotice } from "@/layout/UpdateNotice";
 import {
@@ -22,9 +23,39 @@ import { UpdatesCard } from "./UpdatesCard";
 vi.mock("@/api/endpoints", () => ({
   api: {
     updatePermit: vi.fn(),
+    updateHub: vi.fn(),
     saveUpdateSettings: vi.fn(),
   },
 }));
+
+vi.mock("@/app/connection", () => ({ useConnection: vi.fn(() => null) }));
+
+/** This PC is a client of a school server, as its own proxy describes the two. */
+function clientOf(server: Partial<OutboxStatus>) {
+  const outbox = {
+    link: "connected",
+    since: "2026-12-28T05:00:00Z",
+    last_contact: "2026-12-28T05:00:00Z",
+    waiting: 0,
+    needs_sign_in: false,
+    program: "0.6.2-alpha",
+    server_version: null,
+    order: null,
+    items: [],
+    failed: [],
+    overwritten: [],
+    notices: [],
+    sent: [],
+    ...server,
+  } as OutboxStatus;
+  vi.mocked(useConnection).mockReturnValue({
+    link: "connected",
+    kind: "client",
+    outbox,
+    hub: null,
+    refresh: () => undefined,
+  } as Connection);
+}
 
 vi.mock("@/app/updates", async () => {
   const actual = await vi.importActual<typeof import("@/app/updates")>("@/app/updates");
@@ -80,6 +111,8 @@ const permit = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(useConnection).mockReturnValue(null);
+  vi.mocked(api.updateHub).mockResolvedValue({ name: null, version: null, older: false });
   vi.mocked(api.updatePermit).mockResolvedValue(permit);
   vi.mocked(updateStatus).mockResolvedValue(quiet);
 });
@@ -300,6 +333,81 @@ describe("UpdatesCard", () => {
     expect(screen.getByRole("link", { name: "Backup" })).toHaveAttribute("href", "/backup");
   });
 
+  it("on a client PC shows the school server's version and says when this PC is behind it", async () => {
+    vi.mocked(updateStatus).mockResolvedValue({ ...quiet, place: "client" });
+    clientOf({ server_version: "0.6.3", order: "client_older" });
+    const first = renderWithProviders(<UpdatesCard />);
+    expect(await screen.findByTestId("update-server")).toHaveTextContent("0.6.3");
+    expect(screen.getByTestId("update-behind")).toHaveTextContent(
+      "This PC is behind the school server. Choose Check now to get version 0.6.3, or install it from a file.",
+    );
+    first.unmount();
+
+    // Level with its server: the version, and nothing to do.
+    clientOf({ server_version: "0.6.2", order: "same" });
+    const second = renderWithProviders(<UpdatesCard />);
+    expect(await screen.findByTestId("update-server")).toHaveTextContent("0.6.2");
+    expect(screen.queryByTestId("update-behind")).not.toBeInTheDocument();
+    second.unmount();
+
+    // The server is out of reach: its version is not known, and none is made up.
+    clientOf({ link: "offline" });
+    renderWithProviders(<UpdatesCard />);
+    expect(await screen.findByTestId("update-server")).toHaveTextContent("Not reached yet");
+  });
+
+  it("the PC with the records has no school server to show", async () => {
+    renderWithProviders(<UpdatesCard />);
+    await screen.findByTestId("update-version");
+    expect(screen.queryByTestId("update-server")).not.toBeInTheDocument();
+  });
+
+  it("says before installing when head office's hub runs an older version", async () => {
+    vi.mocked(updateStatus).mockResolvedValue(offered);
+    vi.mocked(api.updateHub).mockResolvedValue({
+      name: "Gulshan Education Network",
+      version: "0.6.2",
+      older: true,
+    });
+    renderWithProviders(<UpdatesCard />);
+    await userEvent.click(await screen.findByRole("button", { name: "What is new and install" }));
+    const dialog = await screen.findByRole("dialog");
+    const warning = await within(dialog).findByTestId("update-hub-older");
+    expect(warning).toHaveTextContent(
+      "Head office first: Gulshan Education Network runs Madrasa 0.6.2.",
+    );
+    expect(warning).toHaveTextContent("if you install 0.6.3 now");
+    expect(api.updateHub).toHaveBeenCalledWith("0.6.3");
+    // It is said, not decided for the school: the choices are still there.
+    expect(within(dialog).getByRole("button", { name: "Install now" })).toBeInTheDocument();
+  });
+
+  it("says nothing about the hub when it is level, away, or this PC is a client", async () => {
+    vi.mocked(updateStatus).mockResolvedValue(offered);
+    vi.mocked(api.updateHub).mockResolvedValue({
+      name: "Gulshan Education Network",
+      version: "0.6.3",
+      older: false,
+    });
+    const first = renderWithProviders(<UpdatesCard />);
+    await userEvent.click(await screen.findByRole("button", { name: "What is new and install" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(api.updateHub).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(dialog).queryByTestId("update-hub-older")).not.toBeInTheDocument();
+    first.unmount();
+
+    // A client PC sends nothing to the hub: its server does, and is asked there.
+    vi.mocked(api.updateHub).mockClear();
+    vi.mocked(updateStatus).mockResolvedValue({ ...offered, place: "client" });
+    clientOf({ server_version: "0.6.3", order: "client_older" });
+    renderWithProviders(<UpdatesCard />);
+    await userEvent.click(await screen.findByRole("button", { name: "What is new and install" }));
+    await screen.findByRole("dialog");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.updateHub).not.toHaveBeenCalled();
+  });
+
   it("reads right to left in Urdu", async () => {
     vi.mocked(updateStatus).mockResolvedValue(offered);
     renderWithProviders(<UpdatesCard />, { locale: "ur" });
@@ -419,5 +527,47 @@ describe("UpdateNotice", () => {
       "href",
       "/settings#updates",
     );
+  });
+
+  it("tells a client PC that is behind its school server to update, and whom to ask", async () => {
+    // Its own proxy knows, with or without the desktop shell.
+    vi.mocked(updateStatus).mockResolvedValue(null);
+    clientOf({ server_version: "0.6.3", order: "client_older" });
+    const first = notice(["updates.manage"]);
+    const line = await screen.findByTestId("update-notice");
+    expect(line).toHaveTextContent(
+      "The school server runs Madrasa 0.6.3; this PC still runs 0.6.2. Update this PC.",
+    );
+    expect(within(line).getByRole("link", { name: "Update this PC" })).toHaveAttribute(
+      "href",
+      "/settings#updates",
+    );
+    first.unmount();
+
+    // The server's version is already found: one click to its notes and the choices.
+    vi.mocked(updateStatus).mockResolvedValue({ ...offered, place: "client" });
+    const second = notice(["updates.manage"]);
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Update this PC" })).toHaveAttribute(
+        "href",
+        "/settings?update=1#updates",
+      ),
+    );
+    second.unmount();
+
+    const third = notice(["students.read"]);
+    const other = await screen.findByTestId("update-notice");
+    expect(other).toHaveTextContent(
+      "The school server runs Madrasa 0.6.3; this PC still runs 0.6.2. Ask the principal or an administrator to update this PC.",
+    );
+    expect(within(other).queryByRole("link")).not.toBeInTheDocument();
+    third.unmount();
+
+    // Level with the server: nothing to say.
+    vi.mocked(updateStatus).mockResolvedValue(null);
+    clientOf({ server_version: "0.6.2", order: "same" });
+    notice(["updates.manage"]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
   });
 });

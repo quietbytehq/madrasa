@@ -2190,3 +2190,75 @@ async fn restoring_an_older_backup_while_joined_resets_head_offices_copy() {
     hub.finish().await;
     app.finish().await;
 }
+
+/// Before a school installs a new version it is told when head office's hub is known to
+/// run an older one (ADR 0015 §4): the hub refuses records from a school with a newer
+/// layout, so the hub goes first. It is a warning with the hub's name and version, asked
+/// of the hub at that moment; a school that has joined no hub, or whose hub does not
+/// answer, is told nothing and is not held up.
+#[tokio::test]
+async fn a_school_is_told_before_updating_when_its_hub_runs_an_older_version() {
+    let (app, mut hub) = start!();
+    let admin = app.setup("KHI-UP").await;
+    let hub_admin = hub.setup().await;
+    let newer = "99.1.0";
+
+    // Not joined: nothing to say.
+    let (s, b) = app.get(&format!("/updates/hub?to={newer}"), &admin).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b, json!({ "name": null, "version": null, "older": false }));
+
+    let code = hub.invite(&hub_admin).await;
+    let (s, joined) = app
+        .post(
+            "/nexus/link/join",
+            &admin,
+            json!({ "hub_url": hub.url, "join_code": code }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{joined}");
+    let hub_name = joined["hub_name"].as_str().unwrap().to_string();
+
+    // The hub runs this build; a version newer than it is one the hub is behind.
+    let (s, b) = app.get(&format!("/updates/hub?to={newer}"), &admin).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        b,
+        json!({ "name": hub_name, "version": hub.state.version, "older": true })
+    );
+    // The hub's own version, or a label on the same number: not behind.
+    for same in [
+        madrasa_api::VERSION.to_string(),
+        format!("v{}", madrasa_api::VERSION),
+    ] {
+        let (_, b) = app.get(&format!("/updates/hub?to={same}"), &admin).await;
+        assert_eq!(
+            (&b["older"], &b["version"]),
+            (&json!(false), &json!(hub.state.version)),
+            "{same}"
+        );
+    }
+
+    // Nobody is answered without signing in (who may ask is in the permission matrix's
+    // test, with every other route).
+    let (s, _) = app
+        .call(Method::GET, &format!("/updates/hub?to={newer}"), None, None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // The hub is away: the school is told nothing, and promptly.
+    hub.stop();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let asked = std::time::Instant::now();
+    let (s, b) = app.get(&format!("/updates/hub?to={newer}"), &admin).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b, json!({ "name": null, "version": null, "older": false }));
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        asked.elapsed()
+    );
+
+    hub.finish().await;
+    app.finish().await;
+}

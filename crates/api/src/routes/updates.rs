@@ -3,20 +3,21 @@
 //! signed-in person's own session, before it checks, downloads or installs anything, so who
 //! may update is decided in the backend and not by which buttons the window shows.
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use madrasa_core::permissions::Permission;
 
 use crate::auth::CurrentUser;
 use crate::updates::journal::Who;
-use crate::updates::{self, Permit, Policy, Prepare, Prepared, UpdateSettings};
+use crate::updates::{self, HubBeside, Permit, Policy, Prepare, Prepared, UpdateSettings};
 use crate::{ApiResult, AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/updates/policy", get(policy))
         .route("/updates/permit", get(permit))
+        .route("/updates/hub", get(hub))
         .route("/updates/settings", get(get_settings).put(put_settings))
         .route("/updates/prepare", post(prepare))
 }
@@ -45,6 +46,25 @@ async fn permit(State(state): State<AppState>, user: CurrentUser) -> ApiResult<J
         daily_check: settings.daily_check,
         backup_ready,
     }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct HubQuery {
+    /// The version about to be installed.
+    to: String,
+}
+
+/// Before installing: does head office's hub run an older version than this one? Asked of
+/// the hub now; a school that has joined none, or whose hub does not answer, is told
+/// nothing.
+async fn hub(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<HubQuery>,
+) -> ApiResult<Json<HubBeside>> {
+    user.require(Permission::UpdatesManage)?;
+    let runs = crate::nexus_link::hub_runs(&state).await?;
+    Ok(Json(updates::hub_beside(runs, &query.to)))
 }
 
 async fn get_settings(

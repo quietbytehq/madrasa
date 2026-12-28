@@ -6,7 +6,7 @@
 //! nothing lost, nothing applied twice, conflicts settled by the sync rules and shown.
 //! Needs PostgreSQL via `MADRASA_TEST_DATABASE_URL`.
 
-use madrasa_api::{lan, server, AppState};
+use madrasa_api::{lan, server, AppState, VERSION};
 use madrasa_db::testing::TestDb;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -1111,5 +1111,196 @@ async fn a_change_cut_short_by_a_server_stop_is_told_apart_at_once_after_the_res
 
     held.rollback().await.unwrap();
     let _ = stop.send(());
+    net.finish().await;
+}
+
+// ---- the order between a school server and its client PCs (ADR 0015 §4) ------------------
+
+/// The proxy's own account of itself, once it says `order` is `wanted`.
+async fn order_becomes(net: &Net, wanted: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..150 {
+        last = net.status().await;
+        if last["order"] == wanted {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the order never became {wanted}: {last}");
+}
+
+fn a_student(name: &str, section: &Value) -> Value {
+    json!({ "full_name": name, "father_name": "F", "date_of_birth": "2015-01-01",
+        "gender": "male", "admission_date": "2026-04-01", "section_id": section })
+}
+
+/// **A client never runs ahead of its server.** The school server comes back as an older
+/// version (restored to before its update, or this PC was updated by hand first): this
+/// PC's own proxy refuses everything, sends nothing of what waits, and puts nothing new
+/// in the line, until the two agree. Then what waited arrives, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pc_ahead_of_its_school_server_is_refused_and_sends_nothing_until_they_agree() {
+    let Some(mut net) = Net::start().await else {
+        return;
+    };
+    let (admin, _teacher, section, _students) = small_school(&net).await;
+    let number = madrasa_core::update::Version::parse(VERSION)
+        .unwrap()
+        .number();
+    let agreed = order_becomes(&net, "same").await;
+    assert_eq!(agreed["program"], VERSION);
+    assert_eq!(agreed["server_version"], VERSION);
+    assert_eq!(net.app(M::GET, "/auth/me", &admin, None).await.0, 200);
+    let before = net.count("SELECT count(*) FROM students").await;
+
+    // The server goes away; a student is entered meanwhile and waits.
+    net.unplug().await;
+    let (s, queued) = net
+        .app(
+            M::POST,
+            "/students",
+            &admin,
+            Some(a_student("Bilal Raza", &section)),
+        )
+        .await;
+    assert_eq!(
+        (s, queued["queued"]["waiting"].as_u64()),
+        (202, Some(1)),
+        "{queued}"
+    );
+    // Away, nothing is known about the server's version, and nothing is claimed.
+    let away = net.status().await;
+    assert_eq!(
+        (&away["order"], &away["server_version"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    // It comes back older than this PC.
+    net.state.version = "0.1.0";
+    net.plug().await;
+    let ahead = order_becomes(&net, "client_newer").await;
+    assert_eq!(ahead["server_version"], "0.1.0");
+    // Several heartbeats pass: what waits is not sent.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(net.status().await["waiting"], 1);
+    assert_eq!(net.count("SELECT count(*) FROM students").await, before);
+
+    // Whatever this PC asks for is refused by its own proxy, with the two versions and
+    // which PC to update. A change is refused too, not put in the line.
+    let requests_before = net.count("SELECT count(*) FROM audit_log").await;
+    let asks: [(M, &str, Option<Value>); 4] = [
+        (M::GET, "/students", None),
+        (M::GET, "/auth/me", None),
+        (M::POST, "/students", Some(a_student("Hina Baig", &section))),
+        (
+            M::PUT,
+            "/updates/settings",
+            Some(json!({ "daily_check": false })),
+        ),
+    ];
+    for (method, path, body) in asks {
+        let (s, b) = net.app(method.clone(), path, &admin, body).await;
+        assert_eq!(
+            (s, b["error"]["code"].as_str()),
+            (409, Some("client_newer_than_server")),
+            "{method} {path}: {b}"
+        );
+        let message = b["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("This PC runs Madrasa {number}"))
+                && message.contains("the school server runs 0.1.0")
+                && message.contains("Update Madrasa on the school server"),
+            "{message}"
+        );
+    }
+    // Signing in is refused the same way: no password goes to a server this PC is ahead of.
+    let (s, b, _) = net
+        .call(
+            &net.proxy,
+            M::POST,
+            "/auth/login",
+            None,
+            Some(json!({ "username": "ayesha", "password": "admin-password-1" })),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"]["code"].as_str()),
+        (409, Some("client_newer_than_server")),
+        "{b}"
+    );
+    assert_eq!(net.status().await["waiting"], 1);
+    assert_eq!(net.count("SELECT count(*) FROM students").await, before);
+    assert_eq!(
+        net.count("SELECT count(*) FROM audit_log").await,
+        requests_before
+    );
+
+    // The app is closed and opened again while the server is still older: its very first
+    // request is refused, before any heartbeat has had the time to find out.
+    net.close_app().await;
+    net.open_app().await;
+    let (s, b) = net.app(M::GET, "/students", &admin, None).await;
+    assert_eq!(
+        (s, b["error"]["code"].as_str()),
+        (409, Some("client_newer_than_server")),
+        "{b}"
+    );
+    assert_eq!(
+        net.status().await["waiting"],
+        1,
+        "what waited is still there after a restart"
+    );
+
+    // The server is updated. The two agree; what waited arrives, exactly once.
+    net.unplug().await;
+    net.state.version = VERSION;
+    net.plug().await;
+    order_becomes(&net, "same").await;
+    for _ in 0..150 {
+        if net.status().await["waiting"] == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(net.status().await["waiting"], 0);
+    assert_eq!(net.count("SELECT count(*) FROM students").await, before + 1);
+    assert_eq!(
+        net.count("SELECT count(*) FROM students WHERE full_name = 'Bilal Raza'")
+            .await,
+        1
+    );
+    assert_eq!(net.app(M::GET, "/students", &admin, None).await.0, 200);
+
+    net.finish().await;
+}
+
+/// A PC that is behind its school server is told so and keeps working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pc_behind_its_school_server_is_told_and_keeps_working() {
+    let Some(mut net) = Net::start().await else {
+        return;
+    };
+    let (admin, _teacher, section, _students) = small_school(&net).await;
+    let before = net.count("SELECT count(*) FROM students").await;
+    net.unplug().await;
+    net.state.version = "99.4.0";
+    net.plug().await;
+    let behind = order_becomes(&net, "client_older").await;
+    assert_eq!(behind["server_version"], "99.4.0");
+    assert_eq!(behind["program"], VERSION);
+
+    assert_eq!(net.app(M::GET, "/students", &admin, None).await.0, 200);
+    let (s, made) = net
+        .app(
+            M::POST,
+            "/students",
+            &admin,
+            Some(a_student("Bilal Raza", &section)),
+        )
+        .await;
+    assert_eq!(s, 201, "{made}");
+    assert_eq!(net.count("SELECT count(*) FROM students").await, before + 1);
+    assert_eq!(net.status().await["waiting"], 0);
+
     net.finish().await;
 }

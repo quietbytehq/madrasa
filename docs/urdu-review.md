@@ -52,6 +52,7 @@ These are the newest and the least settled.
 | Stage | Keys in `ur.ts` | Elsewhere |
 | --- | --- | --- |
 | 3 Settings → Updates | `updates.*` (79): the card, the dialog with the three choices, the line in the frame, the messages for each way an update can stop | none yet (the user guide's section comes with stage 6) |
+| 4 Server first | `updates.ahead.*` (6, the screen of a PC that is newer than the school server), `updates.behind.*` (4), `updates.server`, `updates.server.unknown`, `updates.hub.older` | none |
 
 Words to look at first: **اپ ڈیٹ** (update), **انسٹال** (install), **آج رات** (tonight),
 **بعد میں** (later), and the sentence that the school's records are as they were

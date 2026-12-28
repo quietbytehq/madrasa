@@ -1144,6 +1144,14 @@ export interface UpdatePermit {
   backup_ready: boolean;
 }
 
+/** Head office's hub beside a version about to be installed (`GET /updates/hub`). */
+export interface UpdateHub {
+  name: string | null;
+  version: string | null;
+  /** The hub is known to run an older version: it is updated first. */
+  older: boolean;
+}
+
 export interface UpdateSettings {
   daily_check: boolean;
 }
@@ -3922,12 +3930,20 @@ export interface OutboxSent {
 }
 
 /** Mirrors `Status` in crates/api/src/outbox.rs. */
+/** This PC's version of Madrasa beside its school server's (ADR 0015 §4). */
+export type ServerOrder = "same" | "client_older" | "client_newer";
+
 export interface OutboxStatus {
   link: OutboxLink;
   since: string;
   last_contact: string | null;
   waiting: number;
   needs_sign_in: boolean;
+  /** The version of Madrasa on this PC, and the school server's once it has said so. */
+  program?: string;
+  server_version?: string | null;
+  /** How the two stand, when both are known. */
+  order?: ServerOrder | null;
   items: OutboxItem[];
   failed: OutboxFailed[];
   overwritten: OutboxOverwritten[];

@@ -111,6 +111,38 @@ pub struct Permit {
     pub backup_ready: bool,
 }
 
+/// Head office's hub beside a version this school is about to install (ADR 0015 §4). A
+/// hub refuses records from a school whose layout is newer than its own, so a hub that is
+/// behind is updated first; the school is told before it installs, and decides.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HubBeside {
+    /// The hub's name and version, when this school has joined one and it answered.
+    pub name: Option<String>,
+    pub version: Option<String>,
+    /// The hub is known to run an older version than the one asked about.
+    pub older: bool,
+}
+
+/// The rule, apart from the asking.
+pub fn hub_beside(hub: Option<(String, String)>, to: &str) -> HubBeside {
+    let Some((name, version)) = hub else {
+        return HubBeside {
+            name: None,
+            version: None,
+            older: false,
+        };
+    };
+    let older = match (Version::parse(to), Version::parse(&version)) {
+        (Some(to), Some(hub)) => to.is_newer_than(&hub),
+        _ => false,
+    };
+    HubBeside {
+        name: Some(name),
+        version: Some(version),
+        older,
+    }
+}
+
 /// An update asked for through the app.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Prepare {

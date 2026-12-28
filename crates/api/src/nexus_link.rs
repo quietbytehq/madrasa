@@ -529,6 +529,41 @@ pub struct EscrowView {
     pub releases: Vec<ReleaseInfo>,
 }
 
+/// What head office's hub says it runs, asked now. `None` when this school has not joined a
+/// network, or the hub does not answer within a few seconds: this is asked while a person
+/// waits to choose, and an unreachable hub must not hold them up.
+pub async fn hub_runs(state: &AppState) -> ApiResult<Option<(String, String)>> {
+    #[derive(serde::Deserialize)]
+    struct Says {
+        hub_name: String,
+        hub_version: String,
+    }
+    let school = school_id(state).await?;
+    let (link, token) = {
+        let mut conn = state.pool.acquire().await?;
+        let Some(link) = nexus_link::get(&mut conn, school)
+            .await?
+            .filter(Link::is_active)
+        else {
+            return Ok(None);
+        };
+        let Some(token) = nexus_link::token(&mut conn, &state.hlc, school).await? else {
+            return Ok(None);
+        };
+        (link, token)
+    };
+    let Ok(http) = http() else {
+        return Ok(None);
+    };
+    let asked = send::<Says>(
+        http.get(format!("{}{HUB_API}/sync/status", link.hub_url))
+            .timeout(Duration::from_secs(5)),
+        Some(&token),
+    )
+    .await;
+    Ok(asked.ok().map(|says| (says.hub_name, says.hub_version)))
+}
+
 async fn escrow_link(state: &AppState, school: Uuid) -> ApiResult<(Link, String)> {
     let mut conn = state.pool.acquire().await?;
     let link = nexus_link::get(&mut conn, school)

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@/api/endpoints";
-import type { UpdatePermit } from "@/api/types";
+import type { UpdateHub, UpdatePermit } from "@/api/types";
+import { useConnection } from "@/app/connection";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Dialog } from "@/components/ui/Dialog";
@@ -51,6 +52,8 @@ export function UpdatesCard() {
   const [params, setParams] = useSearchParams();
   const [status, setStatus] = useState<UpdateStatus | null | undefined>(undefined);
   const [permit, setPermit] = useState<UpdatePermit | null>(null);
+  const [hub, setHub] = useState<UpdateHub | null>(null);
+  const outbox = useConnection()?.outbox ?? null;
   const [working, setWorking] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [files, setFiles] = useState<UpdateFile[] | null>(null);
@@ -103,6 +106,23 @@ export function UpdatesCard() {
       );
     }
   }, [asked, status?.offer, setParams]);
+
+  // Before the choice is made: does head office's hub run an older version than the one
+  // waiting? Only the PC with the records can know, and only it sends records to the hub.
+  const waitingVersion = status?.offer?.version;
+  const holdsRecords = status?.place === "records";
+  useEffect(() => {
+    setHub(null);
+    if (!reviewing || !waitingVersion || !holdsRecords) return;
+    let asked = true;
+    api.updateHub(waitingVersion).then(
+      (h) => asked && alive.current && setHub(h),
+      () => undefined,
+    );
+    return () => {
+      asked = false;
+    };
+  }, [reviewing, waitingVersion, holdsRecords]);
 
   if (!status) return null;
 
@@ -165,6 +185,14 @@ export function UpdatesCard() {
           <dd className="text-text" data-testid="update-version">
             {status.version}
           </dd>
+          {status.place === "client" && (
+            <>
+              <dt className="text-muted">{t("updates.server")}</dt>
+              <dd className="text-text" data-testid="update-server">
+                {outbox?.server_version ?? t("updates.server.unknown")}
+              </dd>
+            </>
+          )}
           <dt className="text-muted">{t("updates.install")}</dt>
           <dd className="text-text" data-testid="update-install">
             {t(`updates.install.${status.install ?? "none"}`)}
@@ -186,6 +214,18 @@ export function UpdatesCard() {
             )}
           </dd>
         </dl>
+
+        {status.place === "client" &&
+          outbox?.order === "client_older" &&
+          outbox.server_version &&
+          !offer && (
+            <p
+              data-testid="update-behind"
+              className="rounded border border-warning bg-warning-bg p-3 text-sm text-text"
+            >
+              {t("updates.behind.card", { server: outbox.server_version })}
+            </p>
+          )}
 
         {status.busy && (
           <p role="status" className="flex items-center gap-2 text-sm text-text">
@@ -453,6 +493,19 @@ export function UpdatesCard() {
           }
         >
           <div className="flex flex-col gap-3 text-sm text-text">
+            {hub?.older && (
+              <p
+                role="alert"
+                data-testid="update-hub-older"
+                className="rounded border border-warning bg-warning-bg p-3"
+              >
+                {t("updates.hub.older", {
+                  name: hub.name ?? "",
+                  hub: hub.version ?? "",
+                  version: offer.version,
+                })}
+              </p>
+            )}
             <section>
               <h3 className="font-medium">{t("updates.dialog.notes")}</h3>
               {offer.notes.trim() ? (

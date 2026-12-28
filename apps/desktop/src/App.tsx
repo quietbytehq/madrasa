@@ -10,6 +10,7 @@ import { AppRoutes } from "@/app/router";
 import { Login } from "@/pages/Login";
 import { SetupGate } from "@/app/SetupGate";
 import { ModeGate } from "@/app/ModeGate";
+import { OrderGate } from "@/app/OrderGate";
 import { Setup } from "@/pages/Setup";
 
 export default function App() {
@@ -19,16 +20,18 @@ export default function App() {
         <I18nProvider>
           <ToastProvider>
             <ModeGate>
-              <FeaturesProvider>
-                <SessionProvider>
-                  <ConnectionProvider>
-                    <SetupGate>
-                      <AppRoutes login={<Login />} setup={<Setup />} />
-                    </SetupGate>
-                    <Drafts />
-                  </ConnectionProvider>
-                </SessionProvider>
-              </FeaturesProvider>
+              <OrderGate>
+                <FeaturesProvider>
+                  <SessionProvider>
+                    <ConnectionProvider>
+                      <SetupGate>
+                        <AppRoutes login={<Login />} setup={<Setup />} />
+                      </SetupGate>
+                      <Drafts />
+                    </ConnectionProvider>
+                  </SessionProvider>
+                </FeaturesProvider>
+              </OrderGate>
             </ModeGate>
           </ToastProvider>
         </I18nProvider>
