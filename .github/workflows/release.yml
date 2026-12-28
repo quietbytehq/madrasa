@@ -73,7 +73,7 @@ jobs:
       # builds go on as before, without signatures or a manifest.
       - uses: pnpm/action-setup@v5
         if: env.HAS_UPDATE_KEY == 'true'
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         if: env.HAS_UPDATE_KEY == 'true'
         with:
           node-version: 22
@@ -117,7 +117,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -264,7 +264,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
