@@ -3010,6 +3010,67 @@ three are fixed in the same pull request, because it cannot be green otherwise.
   `Cargo.lock`). Tested: the shell builds and its tests pass, `cargo audit`, `cargo deny
   check` and `pnpm audit --audit-level high` pass. Stage 3 opens the release page with a
   command of its own, for our own links only.
+- And once on a test that is not its own: one of the two "Rust (Windows)" runs of the same
+  commit failed in the offline queue's tests. The test gave a queued change 500 ms of wall
+  clock to show that nothing waits for a server known to be away; on Windows, keeping a
+  change is a write that is waited for and a run of `icacls`, and a busy runner took
+  longer. The test now asserts what it means (the server was not asked, after each
+  request) and has no stopwatch.
+
+### 2026-12-28 — Stage 1: signed packages, and refusing what is not ours
+
+- Done:
+  - The desktop shell loads `tauri-plugin-updater` 2.14.1. `tauri.conf.json` has
+    `plugins.updater` with `requireSignedVersion` on and **an empty public key**: the owner
+    commits theirs (`docs/RELEASING.md`). A build without one says it has no key and
+    accepts nothing. The window has no permission to call the updater; only the shell does.
+  - `crates/core/src/update.rs`: the rules, with no I/O. Versions are ordered by number
+    alone (a label never decides); which releases an install is offered (a labelled install
+    all published ones, a plain install only plain ones); the newest release that has a
+    manifest; what a client PC may take given its server's version; the three kinds of
+    install and their manifest names; the line a signature carries about itself.
+  - `apps/desktop/src-tauri/src/update/package.rs`: a package is checked through the
+    plugin against the built-in key, from a manifest entry or from a file with its `.sig`
+    beside it, and only then is the signed line believed (which version, which file, which
+    kind of install). Every refusal has its own name and message.
+  - Release workflow: *Preflight* checks that the private key in the secrets is the pair
+    of the committed public key, and that no published release carries the tag's number;
+    each *Build* job signs its installers (`scripts/sign-update.sh`) and attaches the
+    `.sig` files; a new job writes `latest.json` (`scripts/update-manifest.sh`) and
+    attaches it. With no key set up the workflow builds as before and says so.
+  - `docs/RELEASING.md`: making the key, the two secrets, committing the public key, what
+    losing or leaking it means, changing it, the `.deb` and an apt repository later.
+- Tested, all with keys made for the test and thrown away:
+  - Refused, each with its own message: no signature (also an empty one, and text that is
+    not a signature); signed with another key; one byte changed, cut short, or added to
+    after signing; a genuine 0.6.1 package announced as 0.9.0; a signature without a
+    version; the version edited inside the signature file; a good package for another kind
+    of install; any package when the build has no key or something that is not a key.
+    Accepted: a package signed with the built-in key. The same from a file: no `.sig`, an
+    empty `.sig`, the file swapped after signing, another key's `.sig`.
+  - Version rules: 13 tests (order by number, labels ignored, what is offered to whom, a
+    client never past its server, manifest names, the signed line).
+  - The release's own scripts: one test makes a key with the Tauri CLI, runs
+    `check-update-key.sh`, `sign-update.sh` and `update-manifest.sh`, and has the app
+    verify each package out of the manifest they wrote; an install with another key refuses
+    it. CI runs it in the Linux Rust job (it is skipped, and says so, where the variable
+    `MADRASA_TEST_RELEASE_SCRIPTS` is not set).
+  - By hand here: `check-update-key.sh` with neither key, public only, private only, a
+    pair that does not match, a wrong password, and junk in either place; the manifest
+    script with a signature of another version, of another file, and none at all.
+  - CI's desktop builds sign the real installers on Linux and Windows with a key made for
+    the run, write the manifest, and on Linux verify each with `minisign`.
+- Not tested, and why: the Release workflow's new steps with the real key, which only the
+  owner has; they run the same scripts CI runs, and the first manual run of the workflow
+  after the key is set up is the check (`docs/RELEASING.md`, step 5).
+- Found on the way: the newest release of the plugin's build helper (`tauri-plugin` 2.8)
+  pulls Tauri 2.13 and new WebKitGTK bindings in with it. `Cargo.lock` holds the helper at
+  2.7.2, the one that goes with the Tauri 2.12 in use, so this stage changes no version of
+  anything already there. Moving to Tauri 2.13 is its own piece of work.
+- Also: `.gitattributes` keeps `*.sh` with Unix line endings, because the signing scripts
+  now run under Git Bash on the Windows runner.
+- Left for the next stages: nothing in the app asks for updates yet. Stage 2 is the safety
+  net (verified backup before, guarded migrations after, the way back).
 
 ## Brand identity
 

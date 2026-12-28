@@ -21,12 +21,28 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 madrasa-api = { workspace = true }
+madrasa-core = { workspace = true }
 madrasa-db = { workspace = true }
 madrasa-runtime = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2", features = [] }
+# In-app updates (ADR 0015). No v1 archives (`zip`): packages are the installers themselves.
+# Cargo.lock holds the plugin's build helper `tauri-plugin` at 2.7, the one that goes with
+# Tauri 2.12. A newer one brings Tauri 2.13 (and WebKitGTK bindings 3) with it: move those
+# together and on purpose, with `@tauri-apps/api` and the CLI, never as a side effect.
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
+# Already in the tree through the updater, which verifies every package with it; named here
+# to tell a key from something that is not one, and its errors apart.
+minisign-verify = "0.3"
+base64 = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+# Makes the throwaway keys and signatures of the update tests. Tests only: Madrasa never
+# signs anything, and the project's key is never here.
+minisign = "0.11"

@@ -81,7 +81,7 @@ jobs:
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf minisign
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -91,6 +91,14 @@ jobs:
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
+      # The Tauri CLI, for the one test that signs update packages with the release's own
+      # scripts and has the app verify them (MADRASA_TEST_RELEASE_SCRIPTS below).
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # The jobs below build without `--locked`, so they pass with a stale Cargo.lock; the
       # hub image does not. Say so here, by name.
       - name: Cargo.lock is up to date
@@ -102,6 +110,9 @@ jobs:
       - name: Tests (database-backed tests included)
         env:
           MADRASA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          # Not optional here: without it the test of the release's signing scripts would
+          # pass by doing nothing.
+          MADRASA_TEST_RELEASE_SCRIPTS: "1"
         run: cargo test --workspace
       - name: Build server with bundled PostgreSQL
         run: cargo build -p madrasa-api --features embedded-postgres --bin madrasa-server
@@ -513,6 +524,49 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build installers (unsigned)
         run: pnpm --filter madrasa-desktop tauri build --bundles ${{ matrix.bundles }}
+      # The update packages' signing and manifest (ADR 0015), on the real installers, with
+      # the scripts the Release workflow runs. The key is made here for this one run and is
+      # gone with the runner; the project's key is never in CI.
+      - name: Sign the installers with a throwaway key and write the manifest
+        shell: bash
+        run: |
+          key_dir="$RUNNER_TEMP/update-key"
+          mkdir -p "$key_dir"
+          password=$(openssl rand -hex 16)
+          (cd apps/desktop && pnpm exec tauri signer generate --ci -p "$password" -w "$key_dir/ci.key" > /dev/null)
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$key_dir/ci.key")"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$password"
+          export UPDATE_PUBLIC_KEY="$(cat "$key_dir/ci.key.pub")"
+          version=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          mapfile -t packages < <(find target/release/bundle -type f \( -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \))
+          echo "packages: ${packages[*]}"
+          test "${#packages[@]}" -ge 1
+          scripts/sign-update.sh "$version" "${packages[@]}"
+          scripts/update-manifest.sh "v$version" target/release/bundle > "$RUNNER_TEMP/latest.json"
+          jq -e --argjson n "${#packages[@]}" --arg v "$version" '.version == $v and (.platforms | length) == $n' "$RUNNER_TEMP/latest.json" > /dev/null
+          jq '.platforms |= map_values(.signature |= (.[0:16] + "…"))' "$RUNNER_TEMP/latest.json"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # The two halves of the key are told to be a pair, and every installer answers
+            # to its signature under minisign itself, the tool the format comes from.
+            sudo apt-get install -y -qq minisign > /dev/null
+            scripts/check-update-key.sh
+            key_line=$(printf '%s' "$UPDATE_PUBLIC_KEY" | base64 -d | sed -n 2p)
+            for package in "${packages[@]}"; do
+              base64 -d "$package.sig" > "$RUNNER_TEMP/one.minisig"
+              minisign -V -q -P "$key_line" -m "$package" -x "$RUNNER_TEMP/one.minisig"
+              echo "verified $(basename "$package")"
+            done
+            # And a file changed after signing does not.
+            cp "${packages[0]}" "$RUNNER_TEMP/changed"
+            printf 'x' >> "$RUNNER_TEMP/changed"
+            base64 -d "${packages[0]}.sig" > "$RUNNER_TEMP/one.minisig"
+            if minisign -V -q -P "$key_line" -m "$RUNNER_TEMP/changed" -x "$RUNNER_TEMP/one.minisig" 2> /dev/null; then
+              echo "a changed installer was accepted" >&2
+              exit 1
+            fi
+          fi
+          # The signatures are not part of what is checked next (the .deb's install).
+          find target/release/bundle -type f -name '*.sig' -delete
       # The Linux bundles must run on Debian 12 and Ubuntu 22.04 (glibc 2.36/2.35): building on
       # ubuntu-22.04 links against glibc 2.35, and this check fails the job if anything newer
       # ever creeps in.

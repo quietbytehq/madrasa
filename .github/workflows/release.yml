@@ -24,6 +24,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      # "on" when the update packages of this run are signed with the project's key and
+      # get a manifest (docs/RELEASING.md); "off" when the key is not set up here.
+      signing: ${{ steps.key.outputs.signing }}
+    env:
+      # A secret cannot be asked about in an `if:`; this says only whether it is set.
+      HAS_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v5
       - name: The tag matches Cargo.toml
@@ -39,6 +46,55 @@ jobs:
           fi
       - name: Cargo.lock is up to date
         run: scripts/check-lockfile.sh
+      # The updater orders releases by number alone (ADR 0015): 0.6.3-alpha and 0.6.3-beta
+      # are one version to it, so an install of the first is never offered the second.
+      - name: The number is new
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release="${GITHUB_REF_NAME#v}"
+          numeric="${release%%-*}"
+          taken=""
+          while IFS= read -r tag; do
+            other="${tag#v}"
+            if [ "${other%%-*}" = "$numeric" ] && [ "$tag" != "$GITHUB_REF_NAME" ]; then
+              taken="$tag"
+            fi
+          done < <(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft == false) | .tag_name')
+          if [ -n "$taken" ]; then
+            echo "The published release $taken already carries the number $numeric. Installs tell versions apart by number alone: run scripts/set-version.sh with a new number and tag that." >&2
+            exit 1
+          fi
+      # The key that signs the update packages: its private half (two secrets) must be the
+      # pair of the public half committed in tauri.conf.json, or every install would refuse
+      # every package. Checked here, before an hour of building. With no key set up, the
+      # builds go on as before, without signatures or a manifest.
+      - uses: pnpm/action-setup@v5
+        if: env.HAS_UPDATE_KEY == 'true'
+      - uses: actions/setup-node@v5
+        if: env.HAS_UPDATE_KEY == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Tools for the key check
+        if: env.HAS_UPDATE_KEY == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+      - name: The update key
+        id: key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          scripts/check-update-key.sh | tee -a "$GITHUB_OUTPUT"
+          if ! grep -q '^signing=on$' "$GITHUB_OUTPUT"; then
+            echo "::warning title=No update packages::This run signs nothing and writes no latest.json, so no install will be offered its builds from inside the app. docs/RELEASING.md says how to set the key up."
+          fi
 
   build:
     name: Build (${{ matrix.os }})
@@ -89,8 +145,9 @@ jobs:
           fi
           echo "MADRASA_RELEASE=$release" >> "$GITHUB_ENV"
           echo "Building Madrasa $release"
-      # Installers are unsigned for now (pre-alpha). Windows SmartScreen and Linux package
-      # managers will warn; signing is tracked for a later milestone.
+      # The installers carry no code-signing certificate yet (Windows SmartScreen and Linux
+      # package tools warn). That is separate from the update signatures made further down,
+      # which are what an install checks before it replaces itself.
       - name: Build installers (manual run)
         if: github.event_name == 'workflow_dispatch'
         run: pnpm --dir apps/desktop tauri build --bundles ${{ matrix.bundles }}
@@ -103,16 +160,6 @@ jobs:
           need=$(objdump -T target/release/madrasa-desktop | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
           echo "madrasa-desktop needs glibc $need"
           dpkg --compare-versions "$need" le 2.35
-      - name: Upload installers (manual run)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
-        with:
-          name: madrasa-${{ matrix.os }}
-          path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/nsis/*.exe
-          if-no-files-found: error
       - uses: tauri-apps/tauri-action@v0
         if: github.event_name == 'push'
         with:
@@ -123,6 +170,87 @@ jobs:
           releaseDraft: true
           prerelease: true
           args: --bundles ${{ matrix.bundles }}
+      # The update packages are the installers themselves, each with a signature beside it
+      # (ADR 0015). Signed with the number alone, which the signature covers: an install
+      # refuses a package whose signed version is not the one its manifest announces.
+      - name: Sign the update packages
+        if: needs.preflight.outputs.signing == 'on'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          mapfile -t packages < <(find target/release/bundle -type f \( -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \))
+          scripts/sign-update.sh "$version" "${packages[@]}"
+          mkdir -p update-signatures
+          find target/release/bundle -type f -name '*.sig' -exec cp {} update-signatures/ \;
+          ls update-signatures
+      - name: Upload installers (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v6
+        with:
+          name: madrasa-${{ matrix.os }}
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/**/*.sig
+          if-no-files-found: error
+      - name: Keep the signatures for the manifest
+        if: needs.preflight.outputs.signing == 'on'
+        uses: actions/upload-artifact@v6
+        with:
+          name: update-signatures-${{ matrix.os }}
+          path: update-signatures/*.sig
+          if-no-files-found: error
+      # "Install from file" needs the installer and its .sig side by side.
+      - name: Attach the signatures to the draft release
+        if: needs.preflight.outputs.signing == 'on' && github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" update-signatures/*.sig --clobber --repo "$GITHUB_REPOSITORY"
+
+  update-manifest:
+    # latest.json: which package is for which kind of install, where the release serves it,
+    # and its signature (scripts/update-manifest.sh). An install finds a release's updates
+    # through this file; a release without it is offered to no install.
+    name: Update manifest (latest.json)
+    needs: [preflight, build]
+    if: needs.preflight.outputs.signing == 'on'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: update-signatures-*
+          path: update-signatures
+          merge-multiple: true
+      - name: Write latest.json
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          fi
+          scripts/update-manifest.sh "$tag" update-signatures "$GITHUB_REPOSITORY" > latest.json
+          # All three kinds of install, or none: half a manifest would update half a school.
+          jq -e '.platforms | has("windows-x86_64-nsis") and has("linux-x86_64-appimage") and has("linux-x86_64-deb")' latest.json > /dev/null
+          jq '.platforms |= map_values(.signature |= (.[0:16] + "…"))' latest.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: update-manifest
+          path: latest.json
+          if-no-files-found: error
+      - name: Attach to the draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
 
   parent-apk:
     # The parent app for Android (apps/parent), built by the same scripts as in CI. With the

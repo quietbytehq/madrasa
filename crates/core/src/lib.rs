@@ -34,6 +34,7 @@ pub mod students;
 pub mod subjects;
 pub mod sync;
 pub mod transport;
+pub mod update;
 #[rustfmt::skip]
 pub mod timetable;
 
