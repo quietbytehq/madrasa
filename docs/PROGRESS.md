@@ -3155,6 +3155,86 @@ three are fixed in the same pull request, because it cannot be green otherwise.
     copy, with a warning in the log (as the plan says for an installer run by hand).
     The in-app update's refusal in that case belongs to stage 3, where the shell asks.
 
+### 2026-12-28 — Stage 3: Settings → Updates
+
+- Done:
+  - **Settings → Updates** (principal and administrators; nobody else sees the card): this
+    PC's version and how it was installed, the last look and what it found, **Check now**,
+    the school's daily look (a checkbox, on by default), and when a newer version is there
+    its date and release notes in a dialog with **Install now**, **Tonight at 11 pm** and
+    **Later**. Tonight downloads and verifies the package at once, so the night needs no
+    internet; it runs between 23:00 and 05:00 on this PC's clock and only if Madrasa is
+    open. A night that was missed is not made up in the school day: the person is told and
+    asked again. Later is quiet until the next look finds the update again.
+  - **A line in the app's frame** tells everyone that a new version is waiting or how the
+    last update ended; only those who may install get the link to Settings → Updates.
+  - **Install from file**: looks on removable drives and in Downloads for a Madrasa
+    installer with its `.sig` beside it, reads the version from the signed part, and from
+    there it is the same path as an update fetched from the release.
+  - **The shell does the work** (`apps/desktop/src-tauri/src/update/`): `flow.rs` (the
+    order of things and every refusal), `state.rs` (what waits, the plan for the night, the
+    last look; `updates/shell.json`), `kept.rs` (the running program copied into the data
+    folder before the installer runs, and put back by the new program when it has to give
+    the records back), `world.rs` (GitHub's release list, the download through the
+    updater plugin, the API's permit, the backup, stopping the service). Every command
+    that changes anything takes the person's session and asks the API first
+    (`GET /updates/permit`); an update planned for the night is prepared in the name of
+    the person who chose it, and only if that person still exists, is active and still
+    holds `updates.manage`.
+  - The order of an install: verify the package against the built-in key, make and check
+    the backup, keep the program, write the journal, stop the service, hand the package to
+    the plugin, restart. Anything that fails before the installer runs starts the service
+    again and leaves Madrasa as it was, with the reason on the screen.
+  - **`.deb`**: the new version and its notes are shown with the link to the release, an
+    "Open the download" button and the one line to install it; nothing is installed by the
+    app.
+  - **Where no copy of the records can be made** (an external database whose account may
+    not create a database), an update asked for through the app is refused before the
+    backup, with the reason (`POST /updates/prepare`).
+  - `GET /updates/policy` (anyone, signed in or not): whether this school looks daily.
+    Nothing else is told. In `authz.rs` and `docs/permissions.md`.
+  - 79 new strings, English and Urdu. The Urdu is the developer's and is listed in
+    `docs/urdu-review.md` for a reader.
+  - The fake shells of the browser tests (`e2e/support/desktop.ts`) and of the manual's
+    screenshots (`docs/manual/tools/shoot.mjs`) answer the new commands.
+- Tested:
+  - The shell, 47 tests (`cargo test -p madrasa-desktop`), of which 15 on the flow with a
+    fake clock, a fake release list and packages signed by a throwaway key: a package
+    signed by another key, or changed after signing, is refused at the download and again
+    from a file, and nothing is backed up or stopped; no backup, no install; an older or
+    equal version is refused; Tonight runs at 23:00 and not before, a missed night is
+    reported and not run at 9 in the morning, a plan whose chooser lost the permission is
+    not run; Later is quiet until the next look; a person without the permission, or
+    signed out, changes nothing; a `.deb` install is never replaced; **on Linux the
+    updater plugin really replaces an AppImage-shaped program with the signed package,
+    and the new program, finding the records given back, puts the kept one back
+    byte for byte**. 6 on the kept program (a file, a folder, cut short while keeping,
+    put back while it runs), 5 on the state, 2 on finding files and on which links may
+    be opened (only this project's release pages).
+  - Checked that the tests have teeth: with the backup's failure ignored and the
+    signature check skipped, four of the flow tests fail.
+  - The API, 11 tests (`crates/api/tests/updates.rs`): the three added here are the
+    policy route, the night's plan prepared only while its chooser may, and the refusal
+    where no copy can be made (no backup run, nothing in the journal or the audit log).
+  - The UI, 16 tests (`updates.test.tsx`), and the whole frontend suite (308).
+  - In a browser (`e2e/desktop/12-updates.spec.ts`, 8 tests): the notice, the notes and
+    Later; Tonight and cancelling it; the daily look saved through the real API; a teacher
+    is told a new version is there and can do nothing about it; the card and the dialog
+    fit and keep their contrast at 1366×768 in English and Urdu, light and dark.
+- **Not proven here** (tasks for `TESTING.md` in stage 6, on real machines):
+  - The Windows installer replacing a running Madrasa and coming back up. On the Windows
+    runner the parts are tested (keeping and putting back a program folder while a file
+    of it is in use; verification); the installer itself is not run.
+  - A real download from a real release: no release signed with the owner's key exists
+    yet. The release list and the download are behind a seam that the tests fake.
+  - The restart after an AppImage was replaced, and 23:00 on a real clock.
+- Different from the plan, and why:
+  - The look for a new version asks GitHub's public release list without signing in.
+    GitHub allows 60 such questions an hour from one address; a school behind one address
+    with many PCs asking at the same minute could be told to wait, which Madrasa shows as
+    "could not look" and tries again the next day.
+  - Not built: resuming a download that was cut. A cut download starts again.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

@@ -203,13 +203,26 @@ pub fn restore<R: Runtime>(
     key: &str,
     metadata: serde_json::Value,
 ) -> Result<Update, Refusal> {
+    restore_for(app, key, metadata, None)
+}
+
+/// [`restore`], naming the program file the installer is to replace. The plugin finds it
+/// by itself in an installed Madrasa; the tests have none and name a file of their own.
+pub fn restore_for<R: Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+    metadata: serde_json::Value,
+    program: Option<&Path>,
+) -> Result<Update, Refusal> {
     // An updater is not built without somewhere to ask; this one is never asked.
     let nowhere = format!("https://github.com/{}/releases", super::REPOSITORY)
         .parse()
         .expect("a URL");
-    let updater = app
-        .updater_builder()
-        .pubkey(key)
+    let mut builder = app.updater_builder().pubkey(key);
+    if let Some(program) = program {
+        builder = builder.executable_path(program);
+    }
+    let updater = builder
         .endpoints(vec![nowhere])
         .map_err(refusal_of)?
         // Whether the version may be installed here is decided by the caller, once the
@@ -300,19 +313,19 @@ pub fn verify_file<R: Runtime>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use minisign::{KeyAlgorithm, KeyPair};
     use std::io::Cursor;
     use std::path::PathBuf;
 
     /// A key pair made for one test and forgotten with it. Never the project's key.
-    struct Signer {
+    pub(crate) struct Signer {
         pair: KeyPair,
     }
 
     impl Signer {
-        fn new() -> Signer {
+        pub(crate) fn new() -> Signer {
             Signer {
                 // Ed25519, as `tauri signer generate` makes them.
                 pair: KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap(),
@@ -320,14 +333,14 @@ mod tests {
         }
 
         /// The public key in the form `tauri.conf.json` holds it.
-        fn public(&self) -> String {
+        pub(crate) fn public(&self) -> String {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD
                 .encode(self.pair.pk.to_box().unwrap().to_string())
         }
 
         /// A `.sig` file's text for `bytes`, with the signed line the Tauri signer writes.
-        fn sign(&self, bytes: &[u8], file: &str, version: Option<&str>) -> String {
+        pub(crate) fn sign(&self, bytes: &[u8], file: &str, version: Option<&str>) -> String {
             use base64::Engine;
             let mut line = format!("timestamp:1798441584\tfile:{file}");
             if let Some(version) = version {
@@ -346,7 +359,7 @@ mod tests {
     }
 
     /// The shell with the updater plugin and `key` built in (or none), version 0.6.2.
-    fn app(key: Option<&str>) -> tauri::App<tauri::test::MockRuntime> {
+    pub(crate) fn app(key: Option<&str>) -> tauri::App<tauri::test::MockRuntime> {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().plugins.0.insert(
             "updater".into(),
@@ -362,13 +375,13 @@ mod tests {
     const APPIMAGE: &str = "Madrasa_0.6.3_amd64.AppImage";
     const SETUP: &str = "Madrasa_0.6.3_x64-setup.exe";
 
-    fn package() -> Vec<u8> {
+    pub(crate) fn package() -> Vec<u8> {
         let mut bytes = b"\x7fELF".to_vec();
         bytes.extend((0..4096u32).flat_map(|n| n.to_le_bytes()));
         bytes
     }
 
-    fn folder(name: &str) -> PathBuf {
+    pub(crate) fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "madrasa-update-{name}-{}-{}",
             std::process::id(),

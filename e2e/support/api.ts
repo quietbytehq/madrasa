@@ -39,6 +39,7 @@ export async function tokenFor(username: string, password = PASSWORD): Promise<s
 }
 
 export interface DemoUser {
+  id: string;
   username: string;
   full_name: string;
   roles: string[];

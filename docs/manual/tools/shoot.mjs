@@ -160,6 +160,15 @@ export class Shots {
                 return shell.found;
               case "probe_server":
                 return { url: shell.found[0].url, fingerprint: shell.found[0].info.fingerprint, version: "0.4.2", needs_setup: false };
+              case "update_status":
+                // A PC that is up to date; the manual's pictures of updates set their own.
+                return shell.update ?? {
+                  version: "0.6.2", install: "nsis", not_here: null,
+                  place: shell.mode?.mode === "client" ? "client" : "records",
+                  last_check: null, offer: null, plan: null, missed: null, busy: null, outcome: null, problem: null,
+                };
+              case "update_files":
+                return [];
               default:
                 throw new Error(`no ${cmd} in the manual's shell`);
             }

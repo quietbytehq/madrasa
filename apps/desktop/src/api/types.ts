@@ -1133,6 +1133,21 @@ export interface ReportCard {
 
 // ---- M1 stage 5: backup --------------------------------------------------------------------
 
+/** Mirrors `Permit` of the API: what someone who may install updates is told. */
+export interface UpdatePermit {
+  may_install: boolean;
+  who: { user_id: string; name: string };
+  /** The version of the program that holds the records. */
+  version: string;
+  daily_check: boolean;
+  /** Backups can run without a person typing a password, which an update needs. */
+  backup_ready: boolean;
+}
+
+export interface UpdateSettings {
+  daily_check: boolean;
+}
+
 export interface BackupSettings {
   enabled: boolean;
   /** Local time of day, HH:MM. */

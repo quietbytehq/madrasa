@@ -66,17 +66,19 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 3: Settings → Updates
 
-- [ ] Shell commands: status, check now, choose (now, tonight, later), cancel, install from
+- [x] Shell commands: status, check now, choose (now, tonight, later), cancel, install from
       file, acknowledge; each change asks the API for the permit first.
-- [ ] Daily check (on by default, can be turned off), release notes from the release.
-- [ ] Download, verify, keep for the night; install through the plugin; restart.
-- [ ] The running program kept before, and put back when the new one cannot bring the
+- [x] Daily check (on by default, can be turned off), release notes from the release.
+- [x] Download, verify, keep for the night; install through the plugin; restart.
+- [x] The running program kept before, and put back when the new one cannot bring the
       records up. Tested on Linux and on the Windows runner.
-- [ ] `.deb`: the new version, its notes and the download link, no install.
-- [ ] UI: the Updates card, the notice in the frame, the dialog with the notes and the
+- [x] `.deb`: the new version, its notes and the download link, no install.
+- [x] UI: the Updates card, the notice in the frame, the dialog with the notes and the
       three choices, progress and outcome messages. English and Urdu. Tests.
-- [ ] The fake shells of the browser tests and the manual's screenshots know the new
+- [x] The fake shells of the browser tests and the manual's screenshots know the new
       commands.
+- [x] Where no copy of the records can be made (an external database whose account may
+      not create one), the update is refused before the backup, with the reason.
 
 ## Stage 4: order
 

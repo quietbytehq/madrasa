@@ -1580,6 +1580,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ),
     // updates
     ("GET", "/updates/permit", Access::Any(&[P::UpdatesManage])),
+    ("GET", "/updates/policy", Access::Public),
     ("POST", "/updates/prepare", Access::Any(&[P::UpdatesManage])),
     ("GET", "/updates/settings", Access::Any(&[P::UpdatesManage])),
     ("PUT", "/updates/settings", Access::Any(&[P::UpdatesManage])),
@@ -1675,6 +1676,10 @@ mod tests {
                 "GET /setup/status",
                 "GET /system/features",
                 "GET /system/locale",
+                // One yes or no: does this school look for a new version by itself? The
+                // desktop shell asks once a day, whoever is or is not signed in at that
+                // PC (ADR 0015 §2). It says nothing about versions or the school.
+                "GET /updates/policy",
                 "POST /auth/login",
                 "POST /setup",
                 "POST /setup/demo",

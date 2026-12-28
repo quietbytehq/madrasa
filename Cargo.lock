@@ -3575,12 +3575,14 @@ version = "0.6.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "madrasa-api",
  "madrasa-core",
  "madrasa-db",
  "madrasa-runtime",
  "minisign",
  "minisign-verify",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
@@ -3589,6 +3591,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

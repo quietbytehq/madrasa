@@ -497,6 +497,7 @@ key and its scopes, not a user's login (docs/spec.md §15).
 | PUT | `/transport/vehicles/{id}` | `transport.manage` |
 | DELETE | `/transport/vehicles/{id}` | `transport.manage` |
 | GET | `/updates/permit` | `updates.manage` |
+| GET | `/updates/policy` | public |
 | POST | `/updates/prepare` | `updates.manage` |
 | GET | `/updates/settings` | `updates.manage` |
 | PUT | `/updates/settings` | `updates.manage` |

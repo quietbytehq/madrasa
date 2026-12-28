@@ -5,6 +5,7 @@ import { useI18n } from "@/i18n";
 import { useSchool } from "@/app/session";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
+import { UpdateNotice } from "./UpdateNotice";
 
 const COLLAPSE_KEY = "madrasa.sidebarCollapsed";
 
@@ -47,6 +48,7 @@ export function AppShell() {
             {t("misc.demoBanner")}
           </div>
         )}
+        <UpdateNotice />
         <TopBar />
         <main id="main" tabIndex={-1} className="scrollbar-thin min-h-0 flex-1 overflow-auto p-4">
           <Outlet />

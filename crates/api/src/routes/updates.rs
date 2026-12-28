@@ -1,7 +1,7 @@
 //! In-app updates, as far as the PC with the school's records is concerned (ADR 0015).
-//! Everything needs `updates.manage`: the desktop shell asks here, with the signed-in
-//! person's own session, before it checks, downloads or installs anything, so who may
-//! update is decided in the backend and not by which buttons the window shows.
+//! Everything but the policy needs `updates.manage`: the desktop shell asks here, with the
+//! signed-in person's own session, before it checks, downloads or installs anything, so who
+//! may update is decided in the backend and not by which buttons the window shows.
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -9,17 +9,26 @@ use axum::{Json, Router};
 use madrasa_core::permissions::Permission;
 
 use crate::auth::CurrentUser;
-use crate::updates::{self, Permit, Prepare, Prepared, UpdateSettings};
+use crate::updates::journal::Who;
+use crate::updates::{self, Permit, Policy, Prepare, Prepared, UpdateSettings};
 use crate::{ApiResult, AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/updates/policy", get(policy))
         .route("/updates/permit", get(permit))
         .route("/updates/settings", get(get_settings).put(put_settings))
         .route("/updates/prepare", post(prepare))
 }
 
 type JsonBody<T> = Result<Json<T>, axum::extract::rejection::JsonRejection>;
+
+/// Public: whether this school's PCs look for a new version by themselves. The shell's
+/// daily timer asks it without anyone signed in.
+async fn policy(State(state): State<AppState>) -> ApiResult<Json<Policy>> {
+    let mut c = state.pool.acquire().await?;
+    Ok(Json(updates::policy(&mut c).await?))
+}
 
 async fn permit(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Permit>> {
     user.require(Permission::UpdatesManage)?;
@@ -28,6 +37,10 @@ async fn permit(State(state): State<AppState>, user: CurrentUser) -> ApiResult<J
     let backup_ready = crate::backup::can_run_unattended(&mut c, user.user.school_id).await?;
     Ok(Json(Permit {
         may_install: true,
+        who: Who {
+            user_id: user.user.id,
+            name: user.user.full_name.clone(),
+        },
         version: state.version,
         daily_check: settings.daily_check,
         backup_ready,

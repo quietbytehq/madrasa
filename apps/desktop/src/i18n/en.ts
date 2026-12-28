@@ -165,6 +165,111 @@ export const en = {
   "network.standaloneHint":
     "Only this PC uses Madrasa. To let teachers and the office work from their own PCs, click Change and make this PC the school server.",
   "network.restarting": "Madrasa is restarting in the new mode…",
+  "updates.title": "Updates",
+  "updates.version": "Version in use",
+  "updates.lastCheck": "Last checked",
+  "updates.never": "Not yet",
+  "updates.checkNow": "Check now",
+  "updates.check.up_to_date": "Madrasa is up to date.",
+  "updates.check.update": "Version {version} is available.",
+  "updates.check.after_server":
+    "Version {version} is available. The school server (now version {server}) is updated first; this PC is offered it after that.",
+  "updates.check.no_package":
+    "The school server runs version {server}, which has no published package. Install that version on this PC by hand.",
+  "updates.check.server_unknown":
+    "The school server could not be asked which version it runs. Try again when it can be reached.",
+  "updates.check.failed": "The check did not work. {reason}",
+  "updates.daily": "Look for a new version every day",
+  "updates.daily.hint":
+    "Madrasa only looks. Nothing is installed until the principal or an administrator chooses to.",
+  "updates.available": "Version {version} is ready to install",
+  "updates.available.file": "Version {version}, from a file, is ready to install",
+  "updates.review": "What is new and install",
+  "updates.reviewOnly": "What is new",
+  "updates.planned":
+    "Version {version} will be installed tonight at {time}. Leave Madrasa open on this PC.",
+  "updates.planned.by": "Chosen by {name}.",
+  "updates.planned.cancel": "Do not install tonight",
+  "updates.missed":
+    "Version {version} was planned for last night and was not installed, because Madrasa was not open on this PC at that time. Choose again.",
+  "updates.backupNotReady":
+    "Backups are not set up on this PC yet. An update first makes a backup and checks it, so set them up before installing:",
+  "updates.dialog.title": "Madrasa {version}",
+  "updates.dialog.notes": "What is new",
+  "updates.dialog.noNotes": "This version came without notes.",
+  "updates.dialog.fileNotes":
+    "This update came from a file, which carries no notes. They are on the version's page on GitHub.",
+  "updates.dialog.safety.records":
+    "Before installing, Madrasa makes a backup of the school's records and checks it. Then it closes, installs the new version and opens again. If anything goes wrong, the records and the program are put back as they were.",
+  "updates.dialog.safety.server":
+    "While it installs, nobody can use Madrasa, on this PC or on the others. It takes a few minutes.",
+  "updates.dialog.safety.client":
+    "Madrasa closes on this PC, installs the new version and opens again. The school's records are on the school server and are not touched.",
+  "updates.choice.now": "Install now",
+  "updates.choice.tonight": "Tonight at 11 pm",
+  "updates.choice.later": "Later",
+  "updates.choice.tonight.hint":
+    "For tonight, Madrasa must be left open on this PC. If it is not, nothing is installed and you are asked again.",
+  "updates.busy.checking": "Looking for a new version…",
+  "updates.busy.downloading": "Downloading: {received} MB of {total} MB",
+  "updates.busy.downloadingUnknown": "Downloading: {received} MB",
+  "updates.busy.verifying": "Checking the package's signature…",
+  "updates.busy.backing_up": "Making a backup and checking it. This can take several minutes…",
+  "updates.busy.installing": "Installing. Madrasa will close and open again…",
+  "updates.outcome.done": "Madrasa was updated to version {to}.",
+  "updates.outcome.not_installed":
+    "The update to version {to} was not installed: the installer did not finish. Madrasa is the version it was, and the school's records were not touched.",
+  "updates.outcome.backup_refused":
+    "The update to version {to} was not installed, because the backup before it could not be made or did not pass its check. Nothing was changed.",
+  "updates.outcome.no_copy":
+    "Madrasa was not updated to version {to}: the records could not be copied before changing them. Nothing was changed.",
+  "updates.outcome.put_back":
+    "Madrasa was not updated to version {to}. Something failed while the records were being brought to the new version, so the records and the program were put back as they were. Nothing is lost.",
+  "updates.outcome.cut_short":
+    "The update to version {to} was cut short (the PC was switched off, or Madrasa was closed). The records were put back as they were. Nothing is lost.",
+  "updates.outcome.not_put_back":
+    "The update to version {to} failed, and Madrasa could not put the records back by itself. Do not enter new data. Restore the backup made before the update (Backup, then Restore), or ask for help.",
+  "updates.outcome.reason": "Technical detail: {reason}",
+  "updates.problem.generic": "The update was not installed",
+  "updates.problem.refused": "This package was not accepted",
+  "updates.problem.backup":
+    "The backup before the update did not succeed, so nothing was installed",
+  "updates.problem.download": "The download did not work",
+  "updates.problem.install": "The installer did not run. Madrasa is the version it was",
+  "updates.problem.not_allowed": "Only the principal or an administrator can install updates",
+  "updates.problem.ahead_of_server": "The school server is updated first",
+  "updates.system.body":
+    "This copy of Madrasa was installed from a .deb package, which the system updates, not Madrasa. Download the new .deb and open it, or install it with: sudo apt install ./Madrasa_<version>_amd64.deb",
+  "updates.system.open": "Open the download",
+  "updates.system.copy": "Copy the link",
+  "updates.system.copied": "Link copied",
+  "updates.notHere.not_installed":
+    "This copy of Madrasa was not put here by an installer, so it cannot replace itself.",
+  "updates.notHere.no_key":
+    "This build of Madrasa has no key to check updates with, so it cannot update itself. Install a new version by hand.",
+  "updates.file.title": "Install from a file",
+  "updates.file.hint":
+    "For a school without internet. On a PC with internet, download the installer and its .sig file from the Madrasa releases page onto a memory stick. Plug the stick in here and choose the file. It is checked in the same way as a downloaded update.",
+  "updates.file.look": "Look for update files",
+  "updates.file.none":
+    "No update file was found on a memory stick, in Downloads or on the Desktop.",
+  "updates.file.path": "Or type the file's full path",
+  "updates.file.use": "Check this file",
+  "updates.file.unsigned": "Its .sig file is not beside it. Copy both files.",
+  "updates.notice.available": "Madrasa {version} is available.",
+  "updates.notice.open": "See what is new",
+  "updates.notice.details": "Details",
+  "updates.notice.done": "Madrasa was updated to version {to}.",
+  "updates.notice.failed": "Madrasa was not updated to version {to}.",
+  "updates.install": "Installed as",
+  "updates.install.nsis": "Windows installer",
+  "updates.install.app_image": "AppImage",
+  "updates.install.deb": ".deb package",
+  "updates.install.none": "Not installed (run from a folder)",
+  "updates.notice.availableOther":
+    "Madrasa {version} is available. The principal or an administrator can install it.",
+  "updates.notice.failedOther":
+    "Madrasa was not updated to version {to}. The school's records are as they were. Tell the principal or an administrator.",
   "setup.title": "Set up Madrasa",
   "setup.intro":
     "Welcome. A few details are needed before the first login. Everything can be changed later in Settings.",
