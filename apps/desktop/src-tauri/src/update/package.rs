@@ -836,15 +836,21 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The key committed in `tauri.conf.json` is either absent (until the owner adds it) or
-    /// a real public key; a typo there would make every install refuse every update.
+    /// The key committed in `tauri.conf.json` is the owner's public key (there since
+    /// 2026-12-28). A typo there would make every install refuse every update, and an
+    /// empty value would build a program that can never update itself.
     #[test]
-    fn the_committed_key_is_empty_or_a_public_key_and_the_signed_version_is_required() {
+    fn the_committed_key_is_a_public_key_and_the_signed_version_is_required() {
         let text = include_str!("../../tauri.conf.json");
         let conf: serde_json::Value = serde_json::from_str(text).unwrap();
         let updater = &conf["plugins"]["updater"];
         let key = updater["pubkey"].as_str().expect("plugins.updater.pubkey");
-        assert!(key.is_empty() || is_public_key(key), "not a public key");
+        assert!(
+            !key.is_empty(),
+            "the update key is gone from tauri.conf.json"
+        );
+        assert!(is_public_key(key), "not a public key");
+        assert_eq!(key, key.trim(), "space around the key");
         assert_eq!(updater["requireSignedVersion"], serde_json::json!(true));
         // Nothing is asked without an address chosen by the shell at the time.
         assert!(updater["endpoints"].as_array().is_none_or(|e| e.is_empty()));

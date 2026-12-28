@@ -3410,6 +3410,30 @@ Built, and covered by automated tests that pass here and in CI:
 - No in-app update can happen before there are two releases that both carry the updater:
   the first one is installed by hand.
 
+### 2026-12-28 — The owner's update key is built in
+
+- Done:
+  - The owner made the update key and added the two secrets
+    (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) themselves. Its
+    **public half** is now in `apps/desktop/src-tauri/tauri.conf.json`
+    (`plugins.updater.pubkey`), exactly as the owner gave it: minisign key ID
+    `353745865B3A2B4C`. Nothing of the private half or its password is in the repository,
+    and nothing here ever saw them.
+  - The unit test that reads the committed key
+    (`the_committed_key_is_a_public_key_and_the_signed_version_is_required`) no longer
+    accepts an empty value: a build without the key could never update itself.
+  - `docs/RELEASING.md` and ADR 0015 say the key exists; `docs/TASKS-UPDATES.md` has it
+    ticked.
+- Tested here: the desktop crate's tests, with the release scripts' chain on a throwaway
+  key (`MADRASA_TEST_RELEASE_SCRIPTS=1`); `scripts/check-update-key.sh` without the
+  secrets, which says a public key is committed and that this run signs nothing.
+- What this changes for a build: from this commit on, a packaged Madrasa looks for
+  published releases and takes only what the owner's key signed. A developer's build
+  (never packaged) still cannot update itself.
+- Not in this entry: the Release workflow run by hand with the real key. It can only
+  happen after this is merged, so its result is not written here. Until someone has seen
+  its *Preflight* say that the key matches, the first item under "Not proven" above stands.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

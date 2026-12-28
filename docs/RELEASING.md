@@ -90,17 +90,22 @@ An installed Madrasa only takes an update that was signed with the project's upd
   `apps/desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and built into every
   install.
 
-Until both are in place the Release workflow builds the installers as before, without
-signatures and without `latest.json`, and says so in a notice on the run; an install built
-without a public key says it cannot update itself and accepts nothing.
+**The key exists since 2026-12-28.** The owner made it and added the two secrets; its
+public half is committed (minisign key ID `353745865B3A2B4C`). Builds from that commit on
+carry it and take only packages signed with its private half. The steps below stay here
+for the day the key has to be changed, and for anyone setting up a copy of the project.
+
+Where one half is missing (a copy of the project without the secrets, say), the Release
+workflow builds the installers without signatures and without `latest.json`, and says so
+in a notice on the run; an install built without a public key says it cannot update itself
+and accepts nothing.
 
 The app's own side is built: Settings → Updates in the desktop app, the backup before an
 update and the way back after a failed one, the order between a school server and its
 client PCs, and the notice in the hub's console (`docs/TASKS-UPDATES.md` lists the stages;
-the user guide's section "Updating Madrasa" describes it for a school). None of it can
-bring a school a new version until the key below exists, and no real update has yet been
-installed on a real PC: `TESTING.md` section 14 is that test, for the first release that
-carries the key.
+the user guide's section "Updating Madrasa" describes it for a school). No real update has
+yet been installed on a real PC: `TESTING.md` section 14 is that test, for the first
+release that carries the key and the one after it.
 
 Set the key up once:
 
