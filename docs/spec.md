@@ -2796,3 +2796,69 @@ The long-run test's settings: `SOAK_RESTARTS` (restarts of the server, default 3
 longest stretch between restarts, rises faster than this; the rise is the median of the
 slopes between all pairs of samples; judged only over 15 minutes or more), `SOAK_MAX_ALLOCATOR_HEAPS` (fail when the server's allocator has made more heaps
 than this, counted from `/proc`), `SOAK_PORT_BASE`, `SOAK_DATABASE_URL`, `SOAK_USERS`.
+
+## 20. In-app updates (ADR 0015)
+
+The decision and its reasons are in `docs/adr/0015-in-app-updates.md`; what a person does
+is in the user guide, section 6a. This is what the software must do.
+
+### 20.1 The desktop app (Lite and Standard; the PC with the records and client PCs)
+
+- **Where updates come from.** The Release workflow signs each installer (the Windows
+  setup program, the AppImage, the `.deb`) with the owner's update key and attaches a
+  `.sig` beside each and a manifest (`latest.json`) to the release on GitHub. The public
+  key is built into the app (`plugins.updater.pubkey`). A release without a manifest is
+  offered to no install.
+- **What is accepted.** Only a package whose signature verifies against the built-in key
+  and names the version offered. Unsigned, wrongly signed, altered, of another version or
+  of another kind of install: refused, and nothing is installed. The same check for a
+  download and for a file (`Install from a file`, with its `.sig` beside it).
+- **Versions.** The number decides order; a label (`-alpha`) never does. An install that
+  carries a label is offered every published release, an install of a plain version only
+  plain releases. Every release has a new number.
+- **Who.** `updates.manage`: principal and administrators, every edition, enforced by the
+  API. Everyone else is told that a version is available and can do nothing.
+- **Settings → Updates.** The version in use, how it was installed, the last look, *Check
+  now*, *Look for a new version every day* (the school's setting, on by default), the
+  release notes before any choice, and *Install now*, *Tonight at 11 pm* (23:00 on that
+  PC's clock, Madrasa left open) or *Later* (quiet until the next look).
+- **Before installing**, on the PC with the records: a backup is made and checked; without
+  a verified backup nothing is installed. The running program is kept. **After**, the new
+  program brings the records to its version with a copy of them kept inside PostgreSQL
+  until the service is up. **If anything fails** (the installer, a migration, a start cut
+  short, a service that does not come up): the records are put back exactly as they were,
+  the kept program is put back, and the app says what happened in plain words. Every
+  attempt and its outcome is in the audit log (`program_update`) and in the journal
+  (`<data folder>/updates/journal.json`).
+- **Order.** A client PC never runs a newer version than its school server. A client is
+  offered a version only once its server runs it, and exactly that version. A client
+  behind its server keeps working and is prompted. A client ahead of its server is refused
+  by its own proxy (`409 client_newer_than_server`), sends nothing, and says which PC to
+  update. A school joined to a hub that runs an older version is told so before it
+  installs.
+- **Kinds of install.** The Windows installer and the AppImage replace themselves. A
+  `.deb` does not: the app shows the new version, its notes and the link to the new
+  `.deb`. An apt repository is described in `docs/RELEASING.md` and not built.
+
+| Route (`/api/v1`) | Who | What |
+| --- | --- | --- |
+| `GET /updates/policy` | anyone | Whether this school looks daily (one yes or no) |
+| `GET /updates/permit` | `updates.manage` | That this person may update |
+| `GET`, `PUT /updates/settings` | `updates.manage` | The daily look |
+| `POST /updates/prepare` | `updates.manage` | The checked backup and the journal entry before an install |
+| `GET /updates/hub?to=` | `updates.manage` | The hub's version beside the one about to be installed |
+
+### 20.2 The Nexus hub
+
+No automatic update. Once a day and on demand the hub reads the public list of releases
+(`NEXUS_UPDATE_CHECK=off` turns that off). When a newer release is published the console
+shows head-office administrators (`nexus.admin`) a notice and, on *Hub version*, the
+version, its notes, `docker pull ghcr.io/quietbytehq/madrasa-nexus:<version>` and the
+Compose lines. `GET /api/nexus/v1/system/update`, `POST /api/nexus/v1/system/update/look`.
+
+### 20.3 Not proven yet
+
+The rules above are covered by automated tests. A real update on a real PC is not: the
+Windows installer started by the app, a download of a real release, an AppImage replacing
+itself, the night's install on a real clock, two real PCs. `TESTING.md` §14 lists what a
+person must try; `docs/PROGRESS.md` says which of it has been.

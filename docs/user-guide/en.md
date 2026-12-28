@@ -2,6 +2,7 @@
 
 Madrasa Lite is a desktop School Information System for one school. Everything runs on the
 school's own computer; nothing leaves it except the backups you choose to copy elsewhere.
+(Looking for a new version reads a public list and sends nothing about the school; see 6a.)
 This guide covers the daily work. Press **Ctrl+K** anywhere to search.
 
 ## 1. First run and setup
@@ -252,6 +253,127 @@ then: restoring an older backup makes the two differ.
   and subjects across; pick the teacher of each subject and the class teacher of each
   section. Each change is saved at once, and the teaching load of every teacher is listed
   below the grid.
+
+## 6a. Updating Madrasa
+
+Madrasa updates itself from **Settings → Updates**. It tells you when a new version is
+published, shows what is new before anything is installed, and installs when you choose.
+Every update is made so that it can be undone: a backup is made and checked first, and if
+anything fails, the school's records and the program are put back as they were.
+
+### Who can update
+
+Only the **principal** and **administrators** can look for, choose and install an update.
+Everyone else sees the same line at the top of Madrasa ("Madrasa 0.6.3 is available. The
+principal or an administrator can install it.") and can do nothing about it.
+
+### Looking for a new version
+
+- Madrasa looks **once a day** while it is open. **Check now** looks at once.
+- **Look for a new version every day** can be switched off. It is the school's setting and
+  applies to every PC. Madrasa only ever looks; nothing is installed until a principal or
+  an administrator chooses to.
+- Looking needs the internet. Madrasa reads the public list of its versions on GitHub. The
+  request says "Madrasa" and its version, and nothing about the school, the PC or the
+  person.
+- The card shows the **Version in use**, how this copy was **Installed** (Windows
+  installer, AppImage or .deb package) and when Madrasa **last checked**.
+
+### Installing
+
+When a version is ready, a line appears at the top of Madrasa with **See what is new**, and
+the Updates card says **Version … is ready to install**. Choose **What is new and install**.
+The window shows the notes of the new version first, then three choices:
+
+- **Install now.** Madrasa checks the package, makes a backup of the school's records and
+  checks it, closes, installs the new version and opens again. On the PC that holds the
+  school's records **nobody can use Madrasa while it installs**, on that PC or on the
+  others. It takes a few minutes; the backup is usually the longest part.
+- **Tonight at 11 pm.** The same, by itself, at 23:00 on this PC's clock. **Leave Madrasa
+  open on this PC.** The card says who chose it, and **Do not install tonight** takes it
+  back. If Madrasa was not open at that time, nothing is installed and the next morning it
+  says so and asks you to choose again.
+- **Later.** Nothing is installed. The line at the top goes away until Madrasa next looks;
+  the version stays on the Updates card.
+
+What Madrasa does at every install, in this order:
+
+1. **It checks that the package is Madrasa's own.** Every update is signed when it is
+   published, and Madrasa carries the key to check the signature. A package that is not
+   signed, was signed by someone else, or was changed after signing is refused ("This
+   package was not accepted") and nothing is installed.
+2. **It makes a backup and checks it**, in the way described under Backup and restore. If
+   the backup cannot be made or does not pass its check, the update stops there and nothing
+   is changed. Backups must therefore be set up first: if Madrasa still asks for the backup
+   password each time, open **Backup** and type it once.
+3. It keeps a copy of the present program, closes and installs the new one.
+4. When the new version opens, **it brings the school's records up to the new version.**
+   It keeps a copy of them while it does. Only when that has worked can anyone sign in.
+
+Afterwards the line at the top says **Madrasa was updated to version …**, and the update is
+written in the audit log with who chose it.
+
+### If something goes wrong
+
+Madrasa stays on the old version, with the records as they were, and says what happened:
+
+| What Madrasa says | What it means | What to do |
+| --- | --- | --- |
+| This package was not accepted | The package was not signed, not signed by Madrasa, or changed | Nothing was installed. Check again; with a file, download it again together with its `.sig` |
+| …the backup before it could not be made or did not pass its check. Nothing was changed. | No update without a good backup | Open **Backup**, see why (folder or drive missing, no space), press **Back up now**, then update again |
+| …the installer did not finish. Madrasa is the version it was… | The new program was not installed | Try again; if it happens twice, install from a file |
+| …Something failed while the records were being brought to the new version, so the records and the program were put back as they were. Nothing is lost. | The new version could not change the records | Keep working on the old version and report it, with the technical detail shown |
+| …was cut short (the PC was switched off, or Madrasa was closed). The records were put back as they were. | Power was lost half-way | Nothing is lost. Choose the update again when the PC can stay on |
+| …Madrasa could not put the records back by itself. Do not enter new data. | The rare case where the way back also failed | **Do not enter anything.** Restore the backup made before the update (Backup → Restore), or ask for help |
+
+### The school server first, then the other PCs
+
+Where several PCs share one school server, **a PC must never run a newer Madrasa than the
+school server.**
+
+- **Update the school server first.** The other PCs are offered a new version only after
+  the server has it, and only the server's version, never a newer one.
+- **A PC that is behind the server** keeps working and says so at the top: "The school
+  server runs Madrasa …; this PC still runs …" with **Update this PC**. Updating a PC that
+  only connects to the server replaces the program on that PC; the school's records are on
+  the server and are not touched.
+- **A PC that is ahead of the server** (someone ran a newer installer on it by hand) stops
+  with a screen that names both versions. It sends nothing to the server. Update the school
+  server; the PC starts working again by itself a few seconds later, and changes it was
+  still holding are sent then.
+
+### A school without internet: Install from a file
+
+1. On any PC with internet, open Madrasa's releases page on GitHub
+   (`github.com/quietbytehq/madrasa/releases`) and download **two files** onto a memory
+   stick: the installer for your kind of install (`…-setup.exe` for Windows, `.AppImage`
+   for Linux) and the file of the same name ending in **`.sig`**.
+2. Plug the stick into the school's PC. In Settings → Updates, under **Install from a
+   file**, choose **Look for update files** (Madrasa looks on memory sticks, in Downloads
+   and on the Desktop), or type the file's full path and choose **Check this file**.
+3. The file is checked exactly like a downloaded update, with the same signature. Without
+   its `.sig` file, or with one that does not match, it is refused.
+4. Choose **Install now**, **Tonight** or **Later** as above. The backup, the check and
+   the way back are the same.
+
+On the other PCs of the school, use the same two files after the server is updated.
+
+### Linux: AppImage and .deb
+
+- An **AppImage** updates itself as described above.
+- A copy installed from a **.deb package** is updated by the system, not by Madrasa.
+  Madrasa still tells you about the new version and shows what is new, with a link to
+  download the new `.deb`. Open the downloaded file, or install it with
+  `sudo apt install ./Madrasa_<version>_amd64.deb`. Make a backup first (**Back up now**).
+  When the new version starts, it brings the records up to date with the same way back.
+
+### Schools joined to a school network
+
+Head office updates its hub first. If the hub still runs an older version than the one you
+are about to install, the window says so before you choose ("Head office first: …"). A hub
+does not take records from a school that runs a newer version than it does, so the
+school's records would stop reaching head office until the hub is updated. Ask head office
+to update the hub, then install.
 
 ## 7. End of the academic year
 

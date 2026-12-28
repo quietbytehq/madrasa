@@ -2,7 +2,9 @@
 
 Thank you for trying Madrasa. This is an early build for a small group of testers. It is
 not ready for a school's real records yet: use made-up data, expect rough edges, and tell us
-about everything that confuses you. Nothing you do in the app leaves your computer.
+about everything that confuses you. Nothing you enter in the app leaves your computer.
+(From the release with the updater on, Madrasa looks once a day for a new version. That
+request says nothing about you or the school, and it can be switched off: section 14.)
 
 **What you need:** a 64-bit Windows 10 or 11 PC, or a 64-bit Linux PC running Debian 12 or
 13, Ubuntu 22.04 or newer, Linux Mint 21 or newer, or another distribution from 2022 or later
@@ -903,7 +905,88 @@ Two more changes of the same kind came out of a 24-hour test of the school serve
      later, and send us both numbers and which system it is. On Linux it should stay about
      where it was; on Windows we have no measurement at all.
 
-## 14. For the person who installs (not everyday use)
+## 14. Updating Madrasa (from the release after v0.6.2-alpha)
+
+Madrasa can now update itself from **Settings → Updates** (user guide, section 6a). **Most
+of this has never been tried by a person on a real PC.** Our automated tests cover the
+rules (who may update, the signature, the backup before, putting the records back, the
+order between server and client PCs), but they use made-up packages and a made-up release
+list. What only a person at a real PC can tell us is below, and it is the part of this
+build we most want reports on. Use a test school, not real records.
+
+**What you need to know first.** An install can update itself only *from* a version that
+has the updater *to* a later one. v0.6.2-alpha and older have none: install the first
+release with the updater by hand, as before. On that release, tasks 119 to 124 can be
+tried at once; tasks 125 to 133 need a second, newer release to be published.
+
+**Never tried by us at all:** the Windows installer started by Madrasa from beginning to
+end; a download of a real release from inside the app; an AppImage replacing itself and
+starting again; an update planned for the night on a real clock; two real PCs in the wrong
+order.
+
+119. **The card.** Sign in as the administrator, open Settings → Updates. It must show the
+     version you installed, how it was installed (Windows installer, AppImage or .deb
+     package) and **Check now**. Press it. With no newer release it must say "Madrasa is
+     up to date." Without internet it must say that it could not reach GitHub, in plain
+     words. Tell us exactly what it says in each case.
+120. **The daily look can be switched off.** Untick *Look for a new version every day*,
+     close Madrasa, open it again: it must still be off, on this PC and on a client PC.
+121. **Someone who may not update.** Sign in as a teacher. Settings must show no Updates
+     card that can install anything.
+122. **A file that is not ours is refused.** Copy any other `…-setup.exe` (or any file
+     renamed to end in `-setup.exe` or `.AppImage`) to a memory stick, with or without a
+     `.sig` file beside it. Settings → Updates → *Install from a file* → *Look for update
+     files*. Madrasa must refuse it ("This package was not accepted", or that its `.sig`
+     file is not beside it) and install nothing.
+123. **The same version from a file is refused.** Download the installer you installed
+     from and its `.sig` from the release page onto the stick and choose it: Madrasa must
+     say that this version is not newer than the one in use.
+124. **A .deb install** (Linux only): the card must say that this copy is updated by the
+     system, not by Madrasa, and offer no "Install now".
+
+With a newer release published:
+
+125. **Being told.** Within a day (or after *Check now*) a line at the top must say
+     "Madrasa … is available." with *See what is new*. A teacher must see the same line
+     without the link. *See what is new* must show the release notes before any choice.
+126. **Later.** Choose *Later*: the line goes away, the version stays on the card.
+127. **Install now, on a single PC or the server PC.** Choose *Install now*. Note: how long
+     each step shows (download, checking the signature, the backup, installing); on
+     Windows, whether Windows asks for permission and what the question says; whether
+     Madrasa closes and opens again **by itself**; what it says when it is back
+     ("Madrasa was updated to version …"); that you can sign in and your test school is as
+     it was. Then look at Backup (a backup made just before the update must be there and
+     checked) and at the audit log (the update, with your name).
+     **If Madrasa does not come back by itself, or comes back as the old version without
+     saying why, that is the most important thing to tell us.**
+128. **Tonight.** Choose *Tonight at 11 pm* and leave Madrasa open. The next morning: is it
+     the new version, and does it say so? Try once more with Madrasa closed at that hour:
+     the next morning it must say the update was not installed and ask you to choose
+     again.
+129. **From a file, without internet.** On a PC with no internet, with a newer installer
+     and its `.sig` on a memory stick: *Look for update files* must find it, show its
+     version, and install it like a downloaded one, backup included. Without the `.sig`
+     it must be refused.
+130. **Server first.** With client PCs: before the server is updated, *Check now* on a
+     client must say that the school server is updated first. Update the server. Each
+     client must then say at the top that the server runs the newer version, with *Update
+     this PC*, and keep working meanwhile. Update one client: only its program changes.
+131. **A client ahead of its server.** On a client PC, run the newer installer by hand
+     while the server is still on the older version. The client must stop with a screen
+     naming both versions and saying which PC to update, and must not let anyone sign in.
+     Update the server: the client must start working again by itself within seconds.
+     If you had entered something on that client while the server was off, check that it
+     arrived exactly once.
+132. **Power cut during an update** (test school only, and only if you are willing): pull
+     the plug while it says "Installing". Start the PC again. Whatever version comes up,
+     Madrasa must say what happened, and every record must be there. Tell us what it said.
+133. **The hub.** In the head office console, an administrator opens *Hub version*. With a
+     newer release published, the page must name it and show `docker pull …` with the
+     new version, and a line at the top of every page must say so. A user who is not an
+     administrator must see neither. On a hub started with `NEXUS_UPDATE_CHECK=off` the
+     page must say that the hub does not look.
+
+## 15. For the person who installs (not everyday use)
 
 Three scripts in `scripts/` test what a tester cannot do by hand; each says at its top what
 it needs. They are run by us before a release; a school does not need them.
@@ -942,7 +1025,7 @@ real screen reader; the import templates opened in Excel by a person; a school's
 under the load test; the kept import (tasks 111 to 113) in the installed program, where it
 was only tried in a browser on Linux.
 
-## 15. Report a problem
+## 16. Report a problem
 
 Please report anything, including small things, at
 <https://github.com/quietbytehq/madrasa/issues/new>. If you do not have a GitHub account,

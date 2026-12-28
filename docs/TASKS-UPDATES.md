@@ -96,7 +96,11 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 6: for the people who use it
 
-- [ ] `docs/user-guide/en.md` and `ur.md`: "Updating Madrasa".
-- [ ] `TESTING.md`: what a person tries by hand, Windows first.
-- [ ] `docs/spec.md`, `docs/SECURITY.md`, `docs/urdu-review.md`, `docs/PROGRESS.md` with
-      what is proven and what is not.
+- [x] `docs/user-guide/en.md` and `ur.md`: "Updating Madrasa" (section 6a).
+- [x] `TESTING.md`: what a person tries by hand, Windows first (section 14, tasks 119 to
+      133).
+- [x] `docs/spec.md` (§20), `docs/SECURITY.md` (§4.6, §4.8, risks 13, 16, 17),
+      `docs/urdu-review.md`, `docs/PROGRESS.md` with what is proven and what is not.
+- [ ] Not done: a chapter in the PDF manual (`docs/manual`). Every step there needs a
+      screenshot made by `scripts/manual-screenshots.sh`; the shell the tool uses already
+      answers the update commands.

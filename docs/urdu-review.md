@@ -54,6 +54,7 @@ These are the newest and the least settled.
 | 3 Settings → Updates | `updates.*` (79): the card, the dialog with the three choices, the line in the frame, the messages for each way an update can stop | none yet (the user guide's section comes with stage 6) |
 | 4 Server first | `updates.ahead.*` (6, the screen of a PC that is newer than the school server), `updates.behind.*` (4), `updates.server`, `updates.server.unknown`, `updates.hub.older` | none |
 | 5 The hub | `hub.nav.version`, `hub.version.*` (23): the console's Hub version page and the line above every page. The commands themselves are not translated | `docs/nexus/deploy.md` is English only |
+| 6 The guide | none | `docs/user-guide/ur.md`, section 6a "مدرسہ کو اپ ڈیٹ کرنا" (about 90 lines, with a table of what Madrasa says when an update fails) and one sentence in the guide's opening paragraph |
 
 Words to look at first: **اپ ڈیٹ** (update), **انسٹال** (install), **آج رات** (tonight),
 **بعد میں** (later), and the sentence that the school's records are as they were

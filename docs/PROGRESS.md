@@ -3361,6 +3361,55 @@ three are fixed in the same pull request, because it cannot be green otherwise.
 - The browser tests' hub and the manual's screenshot hub are started with
   `NEXUS_UPDATE_CHECK=off`, so neither goes out to the internet.
 
+### 2026-12-28 — Stage 6: the user guide, what to test by hand, and where in-app updates stand
+
+- Done:
+  - **User guide, English and Urdu, section 6a "Updating Madrasa"**: who can update;
+    looking for a new version and what that sends; the three choices and what Madrasa does
+    at each install, in order; a table of what Madrasa says when an update fails, what it
+    means and what to do; the school server first, then the other PCs; a school without
+    internet (Install from a file, with the `.sig`); AppImage and `.deb`; schools joined
+    to a network. The guide's opening line ("nothing leaves the computer") now says what
+    the look for a new version does.
+  - **`TESTING.md` §14**, tasks 119 to 133: what only a person at a real PC can tell us,
+    Windows first, and which tasks need a second release to exist.
+  - **`docs/spec.md` §20**: what the software must do, the routes, and what is not proven.
+  - **`docs/SECURITY.md`**: how updates are signed and verified (§4.6), a review of the
+    update path (§4.8), and three risks: installers still carry no operating-system
+    signature (13, reworded), one key signs every update (16), no real update on a real PC
+    yet (17).
+- Not done: a chapter in the PDF manual. Its layout refuses a step without a screenshot,
+  and the screenshots are made by `scripts/manual-screenshots.sh` for the whole manual at
+  once. The Urdu of the guide's new section has been read by nobody but its writer
+  (`docs/urdu-review.md`).
+
+#### Where in-app updates stand (ADR 0015, stages 0 to 6)
+
+Built, and covered by automated tests that pass here and in CI:
+
+- Signed packages and a manifest from the Release workflow; **unsigned, wrongly signed,
+  altered, wrong-version and wrong-kind packages are refused** (stage 1).
+- **A checked backup before**, the records copied and **put back exactly** when a migration
+  fails or the start is cut short; the journal and the audit log (stage 2).
+- Settings → Updates: check, notes, now / tonight / later, from a file, the kept program
+  put back, the `.deb` link; **only principal and administrators** (stage 3).
+- **A client never newer than its server**; offered exactly its server's version; prompted
+  when behind; the hub-first warning (stage 4).
+- The hub's notice with the `docker pull` command, no automatic update (stage 5).
+
+**Not proven, and not to be claimed until someone has done it:**
+
+- The Release workflow with the **owner's real key**: only the owner can run it
+  (`docs/RELEASING.md`). Until the key's two secrets and the public key are in place, a
+  release has no manifest and no install is offered anything.
+- **The Windows installer started by Madrasa, from beginning to end**, including what
+  Windows asks and whether Madrasa comes back by itself. CI builds the installer and runs
+  the shell's tests on Windows; nobody has watched a real update there.
+- A download of a **real release** from inside the running app; an **AppImage** replacing
+  itself and starting again; the install **at 23:00 on a real clock**; **two real PCs**.
+- No in-app update can happen before there are two releases that both carry the updater:
+  the first one is installed by hand.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the
