@@ -1,0 +1,92 @@
+# In-app updates
+
+Goal: a school is told when a newer Madrasa exists and can install it from inside the app,
+safely: only packages signed with the project's key, a checked backup before, the records
+put back exactly as they were if anything goes wrong, and client PCs never ahead of their
+school server. The hub's console says when a newer image exists.
+
+The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
+
+## How to work
+
+- One pull request per stage, from the latest `main`, CI green, merged. **Never tag.**
+- The signing key is the owner's. Never make one for the project, never put a key, a
+  password or a `.key` file in the repository, a log or an artifact. Tests and CI make a
+  throwaway key for the one run.
+- Tick a task only when it is built and its tests pass. What cannot be tested here (a real
+  Windows PC, a real release) is written under "Not proven" in `docs/PROGRESS.md` and as a
+  task in `TESTING.md`, never ticked on faith.
+
+## Stage 0: the plan
+
+- [x] ADR 0015, this checklist, a note in `docs/PROGRESS.md`.
+
+## Stage 1: signed packages, and refusing what is not ours
+
+- [ ] `tauri-plugin-updater` in the desktop shell; `plugins.updater` in `tauri.conf.json`
+      with `requireSignedVersion` and an empty `pubkey` until the owner commits theirs; no
+      updater permission for the window.
+- [ ] `crates/core/src/update.rs`: versions (numbers decide, labels do not), which releases
+      an install is offered, picking the newest. Tests.
+- [ ] The shell verifies a package through the plugin (online metadata, or a file with its
+      `.sig`). Tests: unsigned, signed with another key, altered after signing, version in
+      the manifest different from the signed one, a package for another kind of install,
+      no key built in: all refused, each with its own message. A good package is accepted.
+- [ ] Release workflow: preflight (the secret's key matches the committed public key; the
+      number is new), signing of the three installers, `.sig` files attached,
+      `latest.json` written by `scripts/update-manifest.sh` and attached.
+- [ ] CI: the desktop build signs with a throwaway key, writes the manifest and verifies
+      both with the app's own code.
+- [ ] `docs/RELEASING.md`: making the key, the two secrets, committing the public key,
+      what losing or leaking it means, the apt repository as the later path for `.deb`.
+
+## Stage 2: the safety net
+
+- [ ] Migration: permission `updates.manage` for Principal and Admin of existing schools;
+      `backup_runs.trigger` accepts `pre_update`; the audit log accepts the update's action.
+- [ ] `updates.manage` in `crates/core` permissions, `docs/permissions.md`, the roles screen.
+- [ ] A backup made for an update is waited for until checked; anything but *verified*
+      refuses the update. Test.
+- [ ] Guarded migrations: a copy of the database first, put back if a migration fails or
+      the start is cut short; used by every start that has migrations to run. Tests: a
+      failing migration and a crash half-way leave schema, rows and counts as before.
+- [ ] The journal (`<data folder>/updates/journal.json`) and what every start does with
+      it. Tests for each point it can be cut at.
+- [ ] Routes: `GET /api/v1/updates/permit`, `GET`/`PUT /api/v1/updates/settings`,
+      `POST /api/v1/updates/prepare`; in `authz.rs` and `docs/permissions.md`.
+- [ ] The attempt and its outcome in the audit log.
+
+## Stage 3: Settings → Updates
+
+- [ ] Shell commands: status, check now, choose (now, tonight, later), cancel, install from
+      file, acknowledge; each change asks the API for the permit first.
+- [ ] Daily check (on by default, can be turned off), release notes from the release.
+- [ ] Download, verify, keep for the night; install through the plugin; restart.
+- [ ] The running program kept before, and put back when the new one cannot bring the
+      records up. Tested on Linux and on the Windows runner.
+- [ ] `.deb`: the new version, its notes and the download link, no install.
+- [ ] UI: the Updates card, the notice in the frame, the dialog with the notes and the
+      three choices, progress and outcome messages. English and Urdu. Tests.
+- [ ] The fake shells of the browser tests and the manual's screenshots know the new
+      commands.
+
+## Stage 4: order
+
+- [ ] The client's proxy keeps the server's version from its heartbeat and reports it.
+- [ ] A client newer than its server is refused by its proxy; nothing queued is sent. Test.
+- [ ] A client older than its server is prompted; offered exactly its server's version,
+      online or from a file. Tests.
+- [ ] A school joined to a hub with an older version is told before installing.
+
+## Stage 5: the hub
+
+- [ ] The hub checks published releases daily and on demand; `NEXUS_UPDATE_CHECK=off`.
+- [ ] `GET /api/nexus/v1/system/update` for `nexus.admin`; the console's notice with the
+      `docker pull` command and the Compose lines. Tests. `docs/nexus/deploy.md`.
+
+## Stage 6: for the people who use it
+
+- [ ] `docs/user-guide/en.md` and `ur.md`: "Updating Madrasa".
+- [ ] `TESTING.md`: what a person tries by hand, Windows first.
+- [ ] `docs/spec.md`, `docs/SECURITY.md`, `docs/urdu-review.md`, `docs/PROGRESS.md` with
+      what is proven and what is not.
