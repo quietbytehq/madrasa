@@ -30,6 +30,9 @@ pub enum Action {
     PasswordReset,
     /// A report was run (the new value holds the report code and its parameters).
     Report,
+    /// The program was updated, or an update was asked for and did not happen (the new
+    /// value holds the version, how it ended and why; ADR 0015).
+    ProgramUpdate,
 }
 
 impl Action {
@@ -48,6 +51,7 @@ impl Action {
             Action::LateFee => "late_fee",
             Action::PasswordReset => "password_reset",
             Action::Report => "report",
+            Action::ProgramUpdate => "program_update",
         }
     }
 }

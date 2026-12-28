@@ -248,20 +248,40 @@ async fn run(
     if matches!(DatabaseSource::from_env(), DatabaseSource::Embedded { .. }) {
         root_check(effective_uid()).map_err(anyhow::Error::msg)?;
     }
-    let db = Database::open(DatabaseSource::from_env()).await?;
-    let state = AppState::new(db.pool.clone()).await?;
+    // The records are opened with a way back (ADR 0015): if this program is newer than
+    // they are, a copy is made before they are changed. It is let go below, once the
+    // service itself is up and before it answers its first request; if it does not come
+    // up, the records go back as they were.
+    let mut db = Database::open_held(DatabaseSource::from_env()).await?;
+    // One shutdown signal fans out to the loopback server and the LAN server.
+    let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(2);
+    let coming_up = async {
+        let state = AppState::new(db.pool.clone()).await?;
+        let mut stop_local = stop_tx.subscribe();
+        let bind: SocketAddr = "127.0.0.1:0".parse()?;
+        let (addr, local_fut) = server::bind(bind, state.clone(), async move {
+            let _ = stop_local.recv().await;
+        })
+        .await?;
+        anyhow::Ok((state, addr, local_fut))
+    }
+    .await;
+    let (state, addr, local_fut) = match coming_up {
+        Ok(up) => up,
+        Err(e) => {
+            db.give_up(&e.to_string()).await;
+            return Err(e);
+        }
+    };
+    // Nothing has been answered yet and no timer has run. From here the update, if this
+    // start was one, stands. (The school network's own listener comes after: a port in
+    // use on the LAN is not the update's doing and must not take it back.)
+    db.ready().await?;
+    madrasa_api::updates::record_outcome(&state, db.journal_folder()).await;
     let background = state.background.clone();
     madrasa_api::backup::spawn_scheduler(state.clone());
     madrasa_api::late_fees::spawn_scheduler(state.clone());
     madrasa_api::nexus_link::spawn_scheduler(state.clone());
-    // One shutdown signal fans out to the loopback server and the LAN server.
-    let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(2);
-    let mut stop_local = stop_tx.subscribe();
-    let bind: SocketAddr = "127.0.0.1:0".parse()?;
-    let (addr, local_fut) = server::bind(bind, state.clone(), async move {
-        let _ = stop_local.recv().await;
-    })
-    .await?;
     let url = format!("http://{addr}");
     tracing::info!(%url, "api listening");
 
@@ -342,6 +362,11 @@ fn friendly(err: &anyhow::Error) -> String {
     if text == ROOT_MESSAGE {
         return text;
     }
+    // An update that did not happen says so in its own words: what was tried, why it
+    // stopped, and that the records are as they were (ADR 0015 §3).
+    if let Some(not_updated) = err.downcast_ref::<madrasa_api::bootstrap::NotUpdated>() {
+        return not_updated.to_string();
+    }
     if text.contains("no database configured") {
         "No database is configured. Set MADRASA_DATABASE_URL or install the all-in-one build."
             .into()
@@ -360,6 +385,29 @@ mod tests {
         assert_eq!(root_check(Some(1000)), Ok(()));
         assert_eq!(root_check(None), Ok(()), "Windows: no uid");
         assert_eq!(friendly(&anyhow::Error::msg(ROOT_MESSAGE)), ROOT_MESSAGE);
+    }
+
+    /// A start that could not bring the records to the new version is not "see the log
+    /// file": the window says what happened and that the records are as they were.
+    #[test]
+    fn an_update_that_did_not_happen_is_said_in_its_own_words() {
+        use madrasa_api::bootstrap::NotUpdated;
+        use madrasa_db::guard;
+        let failed: anyhow::Error = NotUpdated {
+            ended: None,
+            cause: guard::NotUpdated::PutBack {
+                reason: "while executing migration 35: column \"x\" does not exist".into(),
+            },
+        }
+        .into();
+        let said = friendly(&failed);
+        assert!(said.starts_with("Madrasa was not updated"), "{said}");
+        assert!(said.contains("migration 35"), "{said}");
+        assert!(said.contains("as they were"), "{said}");
+        // Anything else stays behind the general message: it may hold a connection string.
+        let other =
+            anyhow::anyhow!("error connecting to postgres://madrasa:secret@127.0.0.1/madrasa");
+        assert!(!friendly(&other).contains("secret"));
     }
 
     /// Closing Madrasa waits for the backend to finish (on a server PC: for the bundled

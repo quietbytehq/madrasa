@@ -35,6 +35,7 @@ pub mod subjects;
 pub mod system;
 pub mod timetable;
 pub mod transport;
+pub mod updates;
 pub mod users;
 
 use madrasa_db::models::User;

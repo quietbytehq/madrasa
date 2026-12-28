@@ -26,6 +26,7 @@ pub mod routes;
 pub mod server;
 pub mod state;
 pub mod timetable_jobs;
+pub mod updates;
 
 pub use error::{ApiError, ApiResult};
 pub use state::{AppState, SchoolProfile, VERSION};
@@ -73,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::directory::router())
         .merge(routes::api_keys::router())
         .merge(routes::backup::router())
+        .merge(routes::updates::router())
         .merge(routes::boards::router())
         .merge(routes::imports::router())
         .merge(routes::export::router())

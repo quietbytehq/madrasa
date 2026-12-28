@@ -3080,6 +3080,81 @@ three are fixed in the same pull request, because it cannot be green otherwise.
 - Left for the next stages: nothing in the app asks for updates yet. Stage 2 is the safety
   net (verified backup before, guarded migrations after, the way back).
 
+### 2026-12-28 — Stage 2: the safety net
+
+- Done:
+  - **Every start that has migrations to run on a school's records now has a way back**
+    (`crates/db/src/guard.rs`): a copy of the database is made inside PostgreSQL first,
+    the migrations run, and the copy is let go only when the service is up, before it
+    answers its first request. A migration that fails, a service that does not come up, or
+    a start cut short (found at the next start, by the copy still being there): the
+    half-migrated database is dropped and the copy takes its place. This is so for an
+    update asked for through the app and for an installer run by hand alike, on the
+    bundled database and on an external one.
+  - The server binary and the desktop shell start in that order: records, service, "ready",
+    and only then the timers (scheduled backup, late fees, head-office link) and the first
+    request. Before, the timers started ahead of the listener.
+  - **The journal** (`<data folder>/updates/journal.json`, `crates/api/src/updates/journal.rs`):
+    who asked for which version and how, the backup made for it, how far it got, and how
+    it ended, in words meant for a person. Written with a temporary file and a rename, so
+    a cut never leaves half a journal.
+  - **The backup before an update** (`POST /api/v1/updates/prepare`): made, waited for and
+    checked; the update goes on only when the check says *verified*. A failed, skipped or
+    missing check, a backup that could not be written, or a school whose backups still ask
+    for the backup password each time: refused, with the reason, nothing changed.
+  - Permission `updates.manage`: principal and administrators, in every edition. Migration
+    0034 gives it to the built-in roles of schools that exist already, lets a backup run be
+    recorded as `pre_update`, and lets the audit log hold `program_update`.
+  - Routes `GET /updates/permit`, `GET`/`PUT /updates/settings` (the daily look for a new
+    version, on by default), `POST /updates/prepare`: all `updates.manage`, in `authz.rs`
+    and `docs/permissions.md`.
+  - The audit log gets the attempt when it starts (who, from which version to which, which
+    backup) and its outcome once a service is up to write it (done, put back and why, cut
+    short, backup refused), whichever version that service is.
+  - A start that could not update says so in the window in the journal's words instead of
+    "see the log file".
+- Tested:
+  - The guard, 11 tests (`crates/db/tests/guard.rs`): a failing migration and a start cut
+    half-way each leave **layout, rows and counts exactly as before** (compared column by
+    column and row by row); a cut during the putting-back is finished by the next start;
+    a copy that was let go is never put back; no copy, no migration; an account that may
+    not create databases; no password in any message.
+  - The journal, 19 tests: each point an update can be cut at, and what the next start
+    (new program or previous one) makes of it. The previous program serving is never
+    written down as "done".
+  - The API, 8 tests (`crates/api/tests/updates.rs`): only principal and administrators
+    (accountant, teacher and nobody-signed-in refused on all four routes, and a refused
+    person starts no backup); the backup is checked before the answer comes; with the
+    backup folder gone the update does not start and the audit log says why; a failed
+    migration after a prepared update puts the records back, says so plainly, and the
+    previous program starts on them and records the outcome once; a good update keeps its
+    copy until "ready"; a service that does not come up gives the records back; a start
+    cut short; an installer run by hand with no journal.
+  - Migration 0034, 2 tests: an existing school's principal and administrators get the
+    permission and nobody else does (not a role the school made itself); a new school has
+    it from the start and the migration adds nothing twice; `pre_update` accepted and an
+    invented trigger refused.
+  - **On the bundled database**, the one an all-in-one install uses
+    (`crates/api/tests/embedded.rs`): a newer program whose migration fails is refused, the
+    bundled server is stopped again and not left running, this version starts on the
+    records as before; a newer program whose migrations go through keeps its copy until
+    "ready". Run here as a user that is not root, and by CI on Linux and Windows.
+  - `scripts/upgrade-test.sh` (0.4.1 to this build, CI's Reliability job) now also checks
+    that no copy is left behind, and that the journal and the audit log say "done".
+  - The whole API suite and the database suite pass with these changes.
+- Not done in this stage, on purpose: putting the old **program** back (stage 3, with the
+  installer). Until then a new program whose migration fails leaves the records as they
+  were and says so at every start, and the previous installer has to be run by hand.
+- Different from the plan, and why:
+  - The copy is let go when the service is up and **before** it answers anything, not
+    after its first answer: a change taken in between would be lost if the copy were put
+    back afterwards.
+  - There is no roles screen in the desktop app to add the permission to; the permission
+    is in the list the backend enforces and in `docs/permissions.md`.
+  - An external database whose account may not create databases is migrated without a
+    copy, with a warning in the log (as the plan says for an installer run by hand).
+    The in-app update's refusal in that case belongs to stage 3, where the shell asks.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

@@ -348,10 +348,11 @@ pub async fn run_backup(
     let (run, outcome) = crate::background::apart("madrasa-backup", making).await??;
     let made = outcome?;
     // The check: is what was just written a backup this school could be restored from?
-    // A scheduled backup waits for the answer (nobody is waiting for it); "Back up now"
-    // answers at once and the check follows behind.
+    // A scheduled backup waits for the answer (nobody is waiting for it), and so does the
+    // backup made before an update, which may only go on once the check says "verified";
+    // "Back up now" answers at once and the check follows behind.
     let checking = check_and_record(state, actor, school_id, run.id, made);
-    if trigger == "scheduled" {
+    if trigger == "scheduled" || trigger == crate::updates::TRIGGER {
         return checking.await;
     }
     tokio::spawn(async move {

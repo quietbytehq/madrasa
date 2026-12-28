@@ -1,0 +1,70 @@
+//! In-app updates, as far as the PC with the school's records is concerned (ADR 0015).
+//! Everything needs `updates.manage`: the desktop shell asks here, with the signed-in
+//! person's own session, before it checks, downloads or installs anything, so who may
+//! update is decided in the backend and not by which buttons the window shows.
+
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use madrasa_core::permissions::Permission;
+
+use crate::auth::CurrentUser;
+use crate::updates::{self, Permit, Prepare, Prepared, UpdateSettings};
+use crate::{ApiResult, AppState};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/updates/permit", get(permit))
+        .route("/updates/settings", get(get_settings).put(put_settings))
+        .route("/updates/prepare", post(prepare))
+}
+
+type JsonBody<T> = Result<Json<T>, axum::extract::rejection::JsonRejection>;
+
+async fn permit(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Permit>> {
+    user.require(Permission::UpdatesManage)?;
+    let mut c = state.pool.acquire().await?;
+    let settings = updates::load_settings(&mut c, user.user.school_id).await?;
+    let backup_ready = crate::backup::can_run_unattended(&mut c, user.user.school_id).await?;
+    Ok(Json(Permit {
+        may_install: true,
+        version: state.version,
+        daily_check: settings.daily_check,
+        backup_ready,
+    }))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<UpdateSettings>> {
+    user.require(Permission::UpdatesManage)?;
+    let mut c = state.pool.acquire().await?;
+    Ok(Json(
+        updates::load_settings(&mut c, user.user.school_id).await?,
+    ))
+}
+
+async fn put_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    body: JsonBody<UpdateSettings>,
+) -> ApiResult<Json<UpdateSettings>> {
+    user.require(Permission::UpdatesManage)?;
+    let Json(new) = body?;
+    Ok(Json(
+        updates::save_settings(&state, user.actor(), user.user.school_id, new).await?,
+    ))
+}
+
+/// The backup before an update: made, waited for and checked. Answers only when it is
+/// done, which takes as long as a backup and its check take.
+async fn prepare(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    body: JsonBody<Prepare>,
+) -> ApiResult<Json<Prepared>> {
+    user.require(Permission::UpdatesManage)?;
+    let Json(ask) = body?;
+    Ok(Json(updates::prepare(&state, &user, ask).await?))
+}

@@ -68,6 +68,8 @@ pub struct AppState {
     pub nexus_wake: Arc<tokio::sync::Notify>,
     /// What long work and the timers share instead of the requests' connections (ADR 0014).
     pub background: Arc<crate::background::Background>,
+    /// Where the update journal is kept (ADR 0015): `<data folder>/updates`.
+    pub updates: Arc<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -98,6 +100,9 @@ impl AppState {
             timetable_jobs: Arc::new(TimetableJobs::default()),
             nexus_sync: Arc::new(tokio::sync::Mutex::new(())),
             nexus_wake: Arc::new(tokio::sync::Notify::new()),
+            updates: Arc::new(crate::updates::journal::folder(
+                &crate::bootstrap::default_data_dir(),
+            )),
         })
     }
 
@@ -110,6 +115,12 @@ impl AppState {
             pool: self.background.pool.clone(),
             ..self.clone()
         }
+    }
+
+    /// Keep the update journal in another folder (tests use one of their own).
+    pub fn with_updates_folder(mut self, folder: impl Into<std::path::PathBuf>) -> Self {
+        self.updates = Arc::new(folder.into());
+        self
     }
 
     /// Use another directory client (tests use `StubDirectory`).
