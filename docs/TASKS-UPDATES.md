@@ -43,19 +43,26 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 2: the safety net
 
-- [ ] Migration: permission `updates.manage` for Principal and Admin of existing schools;
-      `backup_runs.trigger` accepts `pre_update`; the audit log accepts the update's action.
-- [ ] `updates.manage` in `crates/core` permissions, `docs/permissions.md`, the roles screen.
-- [ ] A backup made for an update is waited for until checked; anything but *verified*
-      refuses the update. Test.
-- [ ] Guarded migrations: a copy of the database first, put back if a migration fails or
-      the start is cut short; used by every start that has migrations to run. Tests: a
-      failing migration and a crash half-way leave schema, rows and counts as before.
-- [ ] The journal (`<data folder>/updates/journal.json`) and what every start does with
+- [x] Migration 0034: permission `updates.manage` for Principal and Admin of existing
+      schools; `backup_runs.trigger` accepts `pre_update`; the audit log accepts
+      `program_update`. Tests.
+- [x] `updates.manage` in `crates/core` permissions and `docs/permissions.md`. (There is
+      no roles screen in the desktop app to add it to.)
+- [x] A backup made for an update is waited for until checked; anything but *verified*
+      refuses the update. Tests.
+- [x] Guarded migrations (`crates/db/src/guard.rs`): a copy of the database first, put
+      back if a migration fails, the service does not come up, or the start is cut short;
+      used by every start that has migrations to run. Tests: a failing migration and a
+      cut half-way leave layout, rows and counts as before; the same on the bundled
+      database.
+- [x] The journal (`<data folder>/updates/journal.json`) and what every start does with
       it. Tests for each point it can be cut at.
-- [ ] Routes: `GET /api/v1/updates/permit`, `GET`/`PUT /api/v1/updates/settings`,
+- [x] Routes: `GET /api/v1/updates/permit`, `GET`/`PUT /api/v1/updates/settings`,
       `POST /api/v1/updates/prepare`; in `authz.rs` and `docs/permissions.md`.
-- [ ] The attempt and its outcome in the audit log.
+- [x] The attempt and its outcome in the audit log.
+- [x] A start that could not update says so in the window, in plain words.
+- [x] `scripts/upgrade-test.sh` checks that no copy is left and that journal and audit
+      log say "done".
 
 ## Stage 3: Settings → Updates
 

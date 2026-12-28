@@ -73,6 +73,9 @@ pub enum Permission {
     ReportsManage,
     #[serde(rename = "backup.manage")]
     BackupManage,
+    /// Install a new version of Madrasa, and decide whether it looks for one by itself.
+    #[serde(rename = "updates.manage")]
+    UpdatesManage,
     // Timetable (Standard stage 1)
     #[serde(rename = "timetable.read")]
     TimetableRead,
@@ -156,6 +159,7 @@ impl Permission {
         Permission::ReportsRead,
         Permission::ReportsManage,
         Permission::BackupManage,
+        Permission::UpdatesManage,
         Permission::TimetableRead,
         Permission::TimetableManage,
         Permission::LeaveRead,
@@ -205,6 +209,7 @@ impl Permission {
             Permission::ReportsRead => "reports.read",
             Permission::ReportsManage => "reports.manage",
             Permission::BackupManage => "backup.manage",
+            Permission::UpdatesManage => "updates.manage",
             Permission::TimetableRead => "timetable.read",
             Permission::TimetableManage => "timetable.manage",
             Permission::LeaveRead => "leave.read",
@@ -353,6 +358,7 @@ impl RoleCode {
                 ReportsRead,
                 ReportsManage,
                 BackupManage,
+                UpdatesManage,
                 TimetableRead,
                 TimetableManage,
                 LeaveRead,

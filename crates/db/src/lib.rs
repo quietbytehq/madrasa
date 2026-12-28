@@ -16,6 +16,7 @@ pub mod custom_fields;
 pub mod directory;
 pub mod exams;
 pub mod fees;
+pub mod guard;
 pub mod guardians;
 pub mod hostel;
 pub mod imports;

@@ -34,6 +34,7 @@ Legend: ✓ granted by default · — not granted.
 | `reports.read` | Reports (built-in and custom; teachers run attendance and exam reports for their own sections with the module's read permission) | ✓ | ✓ | ✓ | — | — | — |
 | `reports.manage` | Save shared custom reports (others may run them) | ✓ | ✓ | — | — | — | — |
 | `backup.manage` | Backup settings, run, restore, password | ✓ | ✓ | — | — | — | — |
+| `updates.manage` | Install a new version of Madrasa (now, tonight or from a file), and turn the daily look for one on or off | ✓ | ✓ | — | — | — | — |
 | `timetable.read` | See timetables (by section, teacher, room), the cover sheet, own timetable (Standard) | ✓ | ✓ | ✓ | ✓ | — | — |
 | `leave.read` | Leave requests and balances (teachers: their own, and student leave for their sections), staff register (Standard) | ✓ | ✓ | ✓ | ✓ | — | — |
 | `leave.manage` | Leave types, balances and carry-over, requests for others, student leave requests and decisions (Standard) | ✓ | ✓ | — | — | — | — |
@@ -495,6 +496,10 @@ key and its scopes, not a user's login (docs/spec.md §15).
 | POST | `/transport/vehicles` | `transport.manage` |
 | PUT | `/transport/vehicles/{id}` | `transport.manage` |
 | DELETE | `/transport/vehicles/{id}` | `transport.manage` |
+| GET | `/updates/permit` | `updates.manage` |
+| POST | `/updates/prepare` | `updates.manage` |
+| GET | `/updates/settings` | `updates.manage` |
+| PUT | `/updates/settings` | `updates.manage` |
 | GET | `/users` | `users.read` or `users.manage` |
 | POST | `/users` | `users.manage` |
 | PATCH | `/users/{id}` | `users.manage` |

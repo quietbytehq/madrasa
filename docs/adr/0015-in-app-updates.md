@@ -123,9 +123,12 @@ On the PC that holds the records (school server, or a PC on its own):
 4. **The new program, at its first start, does not migrate the live database blind.** It
    first makes a copy of the database inside PostgreSQL (`CREATE DATABASE … TEMPLATE`: no
    password needed, the exact old layout), then runs the migrations, then starts the
-   service. Only when the service answers is the copy dropped and the journal closed.
+   service. Only when the service is up, and before it answers its first request, is the
+   copy dropped and the journal closed (a change taken before that would be lost if the
+   copy were put back afterwards).
 5. **If the migrations fail, the service does not come up, or the PC loses power in the
-   middle** (the journal says "migrating" at the next start): the half-migrated database is
+   middle** (the next start finds the copy still there; the copy itself is the sign, the
+   journal only adds who and why): the half-migrated database is
    dropped and the copy takes its place, the kept program is put back, Madrasa restarts as
    the old version and says plainly that the update did not happen, why, and that the
    records are as they were. The attempt and its outcome go into the audit log.

@@ -1,6 +1,8 @@
 //! Database bootstrap: connect to an external PostgreSQL (`MADRASA_DATABASE_URL`) or start the
 //! bundled one (feature `embedded-postgres`). See ADR 0001.
 
+use crate::updates::journal::{self, Ended, Opened};
+use madrasa_db::guard::{self, Outcome, WithoutRights};
 use madrasa_db::PgPool;
 use std::path::PathBuf;
 
@@ -47,31 +49,114 @@ pub struct Database {
     pub pool: PgPool,
     #[cfg(feature = "embedded-postgres")]
     embedded: Option<embedded::Embedded>,
+    /// The copy made before this start's migrations, kept until [`Database::ready`].
+    kept: Option<guard::Kept>,
+    migrated: bool,
+    /// Where the update journal is (`<data folder>/updates`).
+    journal: PathBuf,
+    /// The version this program reports.
+    running: String,
+}
+
+/// This start could not bring the records to the program's version. The records are as
+/// they were before it, unless the message says otherwise (ADR 0015 §3).
+#[derive(Debug)]
+pub struct NotUpdated {
+    /// What happened, as the journal has it (`None` when the journal could not say).
+    pub ended: Option<Ended>,
+    pub cause: guard::NotUpdated,
+}
+
+impl std::fmt::Display for NotUpdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.ended {
+            Some(ended) => f.write_str(&ended.message()),
+            None => write!(f, "Madrasa was not updated: {}.", self.cause),
+        }
+    }
+}
+
+impl std::error::Error for NotUpdated {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
 }
 
 impl Database {
-    /// Open (and migrate) the database for the given source.
+    /// Open (and migrate) the database for the given source, and let the copy made before
+    /// the migrations go at once. For callers that have nothing more to bring up before
+    /// the records are used; a server uses [`Database::open_held`] and says
+    /// [`Database::ready`] when it is about to serve.
     pub async fn open(source: DatabaseSource) -> anyhow::Result<Database> {
+        let mut db = Self::open_held(source).await?;
+        db.ready().await?;
+        Ok(db)
+    }
+
+    /// Open and migrate, keeping the copy made before the migrations (when there were any
+    /// to run on a school's records) until [`Database::ready`]. Nothing may be served
+    /// before `ready`: a start that never says it is undone by the next one.
+    pub async fn open_held(source: DatabaseSource) -> anyhow::Result<Database> {
+        let journal = journal::folder(&match &source {
+            DatabaseSource::Embedded { data_dir } => data_dir.clone(),
+            DatabaseSource::External { .. } => default_data_dir(),
+        });
+        Self::open_held_with(source, &madrasa_db::MIGRATOR, journal, crate::VERSION).await
+    }
+
+    /// [`Database::open_held`] with the migrations, the journal's folder and the version
+    /// this program reports given (tests are the newer program: they bring a migration
+    /// that fails, a folder of their own and the next version's number).
+    pub async fn open_held_with(
+        source: DatabaseSource,
+        migrator: &sqlx::migrate::Migrator,
+        journal: PathBuf,
+        running: &str,
+    ) -> anyhow::Result<Database> {
+        let running = running.to_string();
         match source {
             DatabaseSource::External { url } => {
                 tracing::info!("connecting to external database");
-                let pool = madrasa_db::connect(&url).await?;
-                madrasa_db::migrate(&pool).await?;
+                // An external database has a keeper of its own: where this account may
+                // not make the copy, the migrations run without one, and the log says so.
+                let (pool, outcome) =
+                    migrate_guarded(&url, migrator, WithoutRights::Proceed, &journal, &running)
+                        .await?;
                 Ok(Database {
                     pool,
                     #[cfg(feature = "embedded-postgres")]
                     embedded: None,
+                    migrated: !matches!(outcome, Outcome::UpToDate),
+                    kept: kept_of(outcome),
+                    journal,
+                    running,
                 })
             }
             #[cfg(feature = "embedded-postgres")]
             DatabaseSource::Embedded { data_dir } => {
                 let embedded = embedded::Embedded::start(&data_dir).await?;
-                let pool = madrasa_db::connect(&embedded.url).await?;
-                madrasa_db::migrate(&pool).await?;
-                Ok(Database {
-                    pool,
-                    embedded: Some(embedded),
-                })
+                match migrate_guarded(
+                    &embedded.url,
+                    migrator,
+                    WithoutRights::Refuse,
+                    &journal,
+                    &running,
+                )
+                .await
+                {
+                    Ok((pool, outcome)) => Ok(Database {
+                        pool,
+                        embedded: Some(embedded),
+                        migrated: !matches!(outcome, Outcome::UpToDate),
+                        kept: kept_of(outcome),
+                        journal,
+                        running,
+                    }),
+                    Err(e) => {
+                        embedded.stop().await;
+                        Err(e)
+                    }
+                }
             }
             #[cfg(not(feature = "embedded-postgres"))]
             DatabaseSource::Embedded { .. } => anyhow::bail!(
@@ -81,12 +166,91 @@ impl Database {
         }
     }
 
+    /// The service is about to serve: the copy made before the migrations is let go, and
+    /// an update under way is written down as done. If the copy cannot be let go this
+    /// fails, and the caller must not serve: the next start puts the copy back, which
+    /// loses nothing only as long as nothing was served.
+    pub async fn ready(&mut self) -> anyhow::Result<()> {
+        if let Some(kept) = self.kept.take() {
+            kept.ready().await?;
+        }
+        let opened = if self.migrated {
+            Opened::Migrated
+        } else {
+            Opened::AsItWas
+        };
+        journal::update(&self.journal, |j| {
+            j.ready(opened, &self.running, chrono::Utc::now())
+        });
+        Ok(())
+    }
+
+    /// The service did not come up. If this start migrated the records, they are put back
+    /// as they were and the journal says why; in any case the database is closed.
+    pub async fn give_up(mut self, reason: &str) {
+        self.pool.close().await;
+        if let Some(kept) = self.kept.take() {
+            tracing::error!(%reason, "the service did not come up after the update: putting the records back as they were");
+            match kept.put_back().await {
+                Ok(()) => {
+                    journal::update(&self.journal, |j| {
+                        j.service_failed(reason.to_string(), &self.running, chrono::Utc::now())
+                    });
+                }
+                // The copy is still there under its name: the next start puts it back.
+                Err(e) => tracing::error!(error = %e, "the records could not be put back yet"),
+            }
+        }
+        #[cfg(feature = "embedded-postgres")]
+        if let Some(embedded) = self.embedded.take() {
+            embedded.stop().await;
+        }
+    }
+
+    /// Where this database's update journal is kept.
+    pub fn journal_folder(&self) -> &std::path::Path {
+        &self.journal
+    }
+
     /// Stop the embedded server (no-op for external databases).
     pub async fn shutdown(self) {
         self.pool.close().await;
         #[cfg(feature = "embedded-postgres")]
         if let Some(embedded) = self.embedded {
             embedded.stop().await;
+        }
+    }
+}
+
+fn kept_of(outcome: Outcome) -> Option<guard::Kept> {
+    match outcome {
+        Outcome::Migrated(kept) => Some(*kept),
+        _ => None,
+    }
+}
+
+/// Open the database through the guard, with the journal listening.
+async fn migrate_guarded(
+    url: &str,
+    migrator: &sqlx::migrate::Migrator,
+    without_rights: WithoutRights,
+    folder: &std::path::Path,
+    running: &str,
+) -> anyhow::Result<(PgPool, Outcome)> {
+    journal::update(folder, |j| j.at_start(running, chrono::Utc::now()));
+    let heard = |step: guard::Step| {
+        journal::update(folder, |j| j.heard(&step, running, chrono::Utc::now()));
+    };
+    match guard::open(url, migrator, without_rights, &heard).await {
+        Ok(opened) => Ok(opened),
+        Err(guard::NotUpdated::Db(e)) => Err(e.into()),
+        Err(cause) => {
+            let journal =
+                journal::update(folder, |j| j.refused(&cause, running, chrono::Utc::now()));
+            let ended = journal.outcome.filter(|o| !o.recorded);
+            let failed = NotUpdated { ended, cause };
+            tracing::error!("{failed}");
+            Err(failed.into())
         }
     }
 }

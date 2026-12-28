@@ -37,7 +37,8 @@ work="$(mktemp -d)"
 pids=()
 cleanup() {
   for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
-  psql "$pg" -qAtc "DROP DATABASE IF EXISTS madrasa_upgrade WITH (FORCE)" -c "DROP DATABASE IF EXISTS madrasa_upgrade_before WITH (FORCE)" >/dev/null 2>&1 || true
+  psql "$pg" -qAtc "DROP DATABASE IF EXISTS madrasa_upgrade WITH (FORCE)" -c "DROP DATABASE IF EXISTS madrasa_upgrade_before WITH (FORCE)" \
+    -c "DROP DATABASE IF EXISTS madrasa_upgrade_before_update WITH (FORCE)" -c "DROP DATABASE IF EXISTS madrasa_upgrade_update_done WITH (FORCE)" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -128,6 +129,19 @@ start "$new_bin"
 new_migrations=$(psql "$url" -qAtc "SELECT count(*) FROM _sqlx_migrations WHERE success")
 [ "$new_migrations" -gt "$old_migrations" ] || fail "no migration ran ($old_migrations before, $new_migrations after)"
 echo "   database steps: $old_migrations -> $new_migrations"
+
+echo "== the upgrade was made with a way back, and the way back is closed now it is done"
+# The new version copies the database before it changes it (ADR 0015) and lets the copy go
+# when the service is up. A copy still there would be put back at the next start.
+left=$(psql "$pg" -qAtc "SELECT count(*) FROM pg_database WHERE datname IN ('madrasa_upgrade_before_update', 'madrasa_upgrade_update_done')")
+[ "$left" = 0 ] || fail "the copy made before the upgrade is still there"
+journal="$work/data/updates/journal.json"
+[ -f "$journal" ] || fail "the upgrade left no journal at $journal"
+got=$(jq -r '"\(.attempt) \(.outcome.result) \(.outcome.attempt.how) \(.outcome.attempt.from)>\(.outcome.running) \(.outcome.recorded)"' "$journal")
+[ "$got" = "null done by_hand >$new_version true" ] || fail "the journal of the upgrade reads '$got'"
+got=$(psql "$url" -qAtc "SELECT count(*), max(new_value->>'result'), max(new_value->>'running') FROM audit_log WHERE action = 'program_update'")
+[ "$got" = "1|done|$new_version" ] || fail "the audit log says '$got' about the upgrade"
+echo "   no copy left; journal and audit log: done, $new_version"
 
 echo "== every row of every table is still there"
 # A row counts as kept when a row with the same values in the columns the old version had

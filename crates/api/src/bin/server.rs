@@ -51,39 +51,63 @@ async fn run(memory: madrasa_runtime::memory::Bound) -> anyhow::Result<()> {
     let bind: SocketAddr = std::env::var("MADRASA_BIND")
         .unwrap_or_else(|_| "127.0.0.1:4777".into())
         .parse()?;
-    let db = Database::open(DatabaseSource::from_env()).await?;
-    let state = AppState::new(db.pool.clone()).await?;
-    let background = state.background.clone();
-    madrasa_api::backup::spawn_scheduler(state.clone());
-    madrasa_api::late_fees::spawn_scheduler(state.clone());
-    madrasa_api::nexus_link::spawn_scheduler(state.clone());
+    // The records are opened with a way back (ADR 0015): if this program is newer than
+    // they are, a copy is made before they are changed. It is let go below, when
+    // everything the service needs is up and before the first request is answered. If the
+    // service does not come up, the records go back as they were.
+    let mut db = Database::open_held(DatabaseSource::from_env()).await?;
     // Both listeners stop taking requests before the database goes away: a request that
     // arrives while the server is stopping must find the door closed (a client PC then
     // keeps the change and sends it later), not an open door and no database behind it.
     let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
-    let lan = if let Ok(lan_bind) = std::env::var("MADRASA_LAN_BIND") {
-        let tls_dir = madrasa_api::bootstrap::default_data_dir().join("tls");
-        let identity = madrasa_api::lan::load_or_create_identity(&tls_dir)?;
-        let mut stop_lan = stop_tx.subscribe();
-        let (lan_addr, lan) =
-            madrasa_api::lan::serve_tls(lan_bind.parse()?, state.clone(), &identity, async move {
-                let _ = stop_lan.recv().await;
-            })
+    let coming_up = async {
+        let state = AppState::new(db.pool.clone()).await?;
+        let lan = if let Ok(lan_bind) = std::env::var("MADRASA_LAN_BIND") {
+            let tls_dir = madrasa_api::bootstrap::default_data_dir().join("tls");
+            let identity = madrasa_api::lan::load_or_create_identity(&tls_dir)?;
+            let mut stop_lan = stop_tx.subscribe();
+            let (lan_addr, lan) = madrasa_api::lan::serve_tls(
+                lan_bind.parse()?,
+                state.clone(),
+                &identity,
+                async move {
+                    let _ = stop_lan.recv().await;
+                },
+            )
             .await?;
-        madrasa_api::private::write_private(
-            &tls_dir.join("fingerprint.txt"),
-            identity.fingerprint.as_bytes(),
-        )?;
-        tracing::info!(addr = %lan_addr, fingerprint = %identity.fingerprint, "also listening over TLS");
-        Some(tokio::spawn(lan))
-    } else {
-        None
+            madrasa_api::private::write_private(
+                &tls_dir.join("fingerprint.txt"),
+                identity.fingerprint.as_bytes(),
+            )?;
+            tracing::info!(addr = %lan_addr, fingerprint = %identity.fingerprint, "also listening over TLS");
+            Some(lan)
+        } else {
+            None
+        };
+        let mut stop_local = stop_tx.subscribe();
+        let (addr, fut) = server::bind(bind, state.clone(), async move {
+            let _ = stop_local.recv().await;
+        })
+        .await?;
+        anyhow::Ok((state, lan, addr, fut))
+    }
+    .await;
+    let (state, lan, addr, fut) = match coming_up {
+        Ok(up) => up,
+        Err(e) => {
+            db.give_up(&e.to_string()).await;
+            return Err(e);
+        }
     };
-    let mut stop_local = stop_tx.subscribe();
-    let (addr, fut) = server::bind(bind, state, async move {
-        let _ = stop_local.recv().await;
-    })
-    .await?;
+    // Nothing has been answered yet (the listeners are bound, not yet attended), and no
+    // timer has run. From here the update, if this start was one, stands.
+    db.ready().await?;
+    madrasa_api::updates::record_outcome(&state, db.journal_folder()).await;
+    let background = state.background.clone();
+    madrasa_api::backup::spawn_scheduler(state.clone());
+    madrasa_api::late_fees::spawn_scheduler(state.clone());
+    madrasa_api::nexus_link::spawn_scheduler(state.clone());
+    let lan = lan.map(tokio::spawn);
     tracing::info!(%addr, edition = "see /system/features", "madrasa-server listening");
     tokio::spawn(async move {
         shutdown_signal().await;
