@@ -104,3 +104,9 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 - [ ] Not done: a chapter in the PDF manual (`docs/manual`). Every step there needs a
       screenshot made by `scripts/manual-screenshots.sh`; the shell the tool uses already
       answers the update commands.
+
+## The owner's key
+
+- [x] The owner made the update key and added the two secrets (2026-12-28).
+- [x] Its public half is in `tauri.conf.json` (`plugins.updater.pubkey`); the unit test
+      that reads it no longer accepts an empty value.

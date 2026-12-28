@@ -58,8 +58,10 @@ code path as "now".
   means.
 - **Until the public key is committed, a build cannot update itself and says so**
   (Settings → Updates: "This build cannot check for updates"). With no key there is nothing
-  to verify against, so nothing is accepted. This is the state of `main` until the owner
-  adds the key.
+  to verify against, so nothing is accepted. This was the state of `main` until
+  2026-12-28, when the owner made the key, added the two secrets and its public half was
+  committed (minisign key ID `353745865B3A2B4C`). A unit test now fails when the committed
+  value is empty or not a public key.
 - **The Release workflow** signs the Windows installer, the AppImage and the `.deb`
   (`tauri signer sign --app-version X.Y.Z`), attaches each `.sig` beside its file, and
   writes the manifest `latest.json` (version, date, one entry per kind of install:
