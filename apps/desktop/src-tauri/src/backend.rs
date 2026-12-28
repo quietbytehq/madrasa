@@ -19,6 +19,16 @@ pub struct BackendHandle {
     status: watch::Receiver<Status>,
 }
 
+/// The running service of a PC that holds the records, for the one thing the shell does
+/// in its name without a signed-in person: the backup before an update planned for the
+/// night (`madrasa_api::updates::prepare_planned`). Work with it runs on `runtime`, the
+/// service's own.
+#[derive(Clone)]
+pub struct Planner {
+    pub state: AppState,
+    pub runtime: tokio::runtime::Handle,
+}
+
 impl BackendHandle {
     /// Wait until the API is listening and return its base URL.
     pub async fn base_url(&self) -> Result<String, String> {
@@ -42,6 +52,7 @@ pub struct Backend {
     network: watch::Receiver<Option<NetworkInfo>>,
     /// `true` once the backend thread has finished (database stopped).
     stopped: watch::Receiver<bool>,
+    planner: watch::Receiver<Option<Planner>>,
 }
 
 impl Backend {
@@ -50,6 +61,7 @@ impl Backend {
         let (network_tx, network_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let (stopped_tx, stopped_rx) = watch::channel(false);
+        let (planner_tx, planner_rx) = watch::channel(None);
 
         std::thread::Builder::new()
             .name("madrasa-backend".into())
@@ -70,7 +82,10 @@ impl Backend {
                     // One request's long work (an export, a backup) must not hold up every
                     // other request and every client PC (ADR 0013).
                     let _attended = madrasa_runtime::keep_attended();
-                    match run(config, shutdown_rx, &status_tx, &network_tx).await {
+                    let ran = run(config, shutdown_rx, &status_tx, &network_tx, &planner_tx).await;
+                    // The service is over: nothing more is done in its name.
+                    let _ = planner_tx.send(None);
+                    match ran {
                         Ok(()) => tracing::info!("backend stopped"),
                         Err(e) => {
                             tracing::error!(error = ?e, "backend failed");
@@ -87,7 +102,21 @@ impl Backend {
             shutdown: Arc::new(Mutex::new(Some(shutdown_tx))),
             network: network_rx,
             stopped: stopped_rx,
+            planner: planner_rx,
         }
+    }
+
+    /// The service's address if it is up now; `None` while it starts or after it failed.
+    pub fn base_url_now(&self) -> Option<String> {
+        match &*self.status.borrow() {
+            Status::Ready(url) => Some(url.clone()),
+            _ => None,
+        }
+    }
+
+    /// See [`Planner`]. `None` on a client PC, and while the service is not up.
+    pub fn planner(&self) -> Option<Planner> {
+        self.planner.borrow().clone()
     }
 
     /// Addresses, port and fingerprint once the server (or proxy) is up.
@@ -238,6 +267,7 @@ async fn run(
     shutdown_rx: oneshot::Receiver<()>,
     status: &watch::Sender<Status>,
     network: &watch::Sender<Option<NetworkInfo>>,
+    planner: &watch::Sender<Option<Planner>>,
 ) -> anyhow::Result<()> {
     lan::init();
     // Nothing in the data folder is for other accounts on this PC (every mode, every start).
@@ -278,6 +308,10 @@ async fn run(
     // use on the LAN is not the update's doing and must not take it back.)
     db.ready().await?;
     madrasa_api::updates::record_outcome(&state, db.journal_folder()).await;
+    let _ = planner.send(Some(Planner {
+        state: state.clone(),
+        runtime: tokio::runtime::Handle::current(),
+    }));
     let background = state.background.clone();
     madrasa_api::backup::spawn_scheduler(state.clone());
     madrasa_api::late_fees::spawn_scheduler(state.clone());

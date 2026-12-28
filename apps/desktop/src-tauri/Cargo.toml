@@ -37,6 +37,11 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 # to tell a key from something that is not one, and its errors apart.
 minisign-verify = "0.3"
 base64 = { workspace = true }
+# The same client, with the same settings, as the API crate: asks GitHub for the list of
+# releases and the local API for who may install. Nothing new in the tree.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+chrono = { workspace = true }
+uuid = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -17,6 +17,7 @@ import { EditionCard } from "./settings/EditionCard";
 import { DirectoryCard } from "./settings/DirectoryCard";
 import { ApiKeysCard } from "./settings/ApiKeysCard";
 import { NexusCard } from "./settings/NexusCard";
+import { UpdatesCard } from "./settings/UpdatesCard";
 import { useHasFeature } from "@/app/features";
 import { PageHeader } from "./PageHeader";
 
@@ -36,6 +37,7 @@ export function SettingsPage() {
         {can("users.manage") && <UsersCard />}
         {can("settings.manage") && <NetworkCard />}
         {can("settings.manage") && <EditionCard />}
+        {can("updates.manage") && <UpdatesCard />}
         {can("settings.manage") && hasFeature("directory_login") && <DirectoryCard />}
         {can("settings.manage") && hasFeature("readonly_api") && <ApiKeysCard />}
         {can("settings.manage") && hasFeature("nexus_link") && (

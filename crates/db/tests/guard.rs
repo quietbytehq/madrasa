@@ -562,6 +562,11 @@ async fn an_account_that_may_not_create_a_database() {
     assert!(matches!(outcome, Outcome::Fresh), "{outcome:?}");
     {
         let mut conn = pool.acquire().await.unwrap();
+        // Asked beforehand, the answer is the one the copy would meet.
+        assert!(!guard::may_copy(&mut conn).await.unwrap());
+        let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
+        assert!(guard::may_copy(&mut admin).await.unwrap());
+        admin.close().await.ok();
         schools::create(
             &mut conn,
             &Hlc::new(0xabc),

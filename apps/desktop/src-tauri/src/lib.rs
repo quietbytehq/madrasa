@@ -18,16 +18,41 @@ use tauri::Manager;
 const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The backend once a mode is chosen; `None` on a fresh install until the user chooses.
-struct Shell {
-    backend: Mutex<Option<Backend>>,
+pub(crate) struct Shell {
+    pub(crate) backend: Mutex<Option<Backend>>,
+    app: tauri::AppHandle,
 }
 
 impl Shell {
-    fn ensure_started(&self, config: ModeConfig) {
+    pub(crate) fn ensure_started(&self, config: ModeConfig) {
         let mut guard = self.backend.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(Backend::start(config));
+        if guard.is_some() {
+            return;
         }
+        let client = config.mode == mode::Mode::Client;
+        let backend = Backend::start(config);
+        let started = backend.handle();
+        *guard = Some(backend);
+        drop(guard);
+        // What an update left for this start to finish (ADR 0015 §3): after a good start
+        // the program kept for the way back is let go; after one that failed because the
+        // new program could not bring the records to its version, it is put back.
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            let up = started.base_url().await.is_ok();
+            let Some(updates) = app.try_state::<update::Shared>() else {
+                return;
+            };
+            let updates = updates.inner().clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || match (up, client) {
+                (true, true) => updates.client_started(),
+                (true, false) => updates.after_good_start(),
+                (false, _) => {
+                    updates.after_failed_start();
+                }
+            })
+            .await;
+        });
     }
 }
 
@@ -136,8 +161,12 @@ pub fn run_bounded(memory: madrasa_runtime::memory::Bound) {
     tauri::Builder::default()
         .plugin(update::plugin())
         .setup(|app| {
+            let updates = update::start(app.handle());
+            app.manage(updates.clone());
+            update::keep_time(updates);
             let shell = Shell {
                 backend: Mutex::new(None),
+                app: app.handle().clone(),
             };
             // An existing install keeps its mode (standalone if it predates modes); a fresh
             // one waits for the user's choice.
@@ -167,7 +196,15 @@ pub fn run_bounded(memory: madrasa_runtime::memory::Bound) {
             set_mode,
             network_info,
             discover_servers,
-            probe_server
+            probe_server,
+            update::update_status,
+            update::update_check,
+            update::update_choose,
+            update::update_cancel,
+            update::update_acknowledge,
+            update::update_from_file,
+            update::update_files,
+            update::update_open
         ])
         .build(context)
         .expect("error while running Madrasa")

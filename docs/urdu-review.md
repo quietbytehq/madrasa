@@ -47,6 +47,17 @@ These are the newest and the least settled.
 | 5 Polish | `app.error.server`, `app.error.forbidden`, `app.error.signedOut`, `fees.collect.hint`, `fees.ledger.receipts.empty`, `fees.ledger.concessions.empty`; reworded: `lib.loans.empty`, `hst.register.empty` | user guide, the keyboard paragraph |
 | Pre-pilot fixes (2026-11-27) | `import.resume.*` (9), `hub.users.resetHint`, `hub.users.ownPassword` | none |
 
+## Written for in-app updates (2026-12-28), never seen by anyone
+
+| Stage | Keys in `ur.ts` | Elsewhere |
+| --- | --- | --- |
+| 3 Settings → Updates | `updates.*` (79): the card, the dialog with the three choices, the line in the frame, the messages for each way an update can stop | none yet (the user guide's section comes with stage 6) |
+
+Words to look at first: **اپ ڈیٹ** (update), **انسٹال** (install), **آج رات** (tonight),
+**بعد میں** (later), and the sentence that the school's records are as they were
+(«اسکول کے ریکارڈ پہلے جیسے ہیں»). Messages that come from the server (why a backup was
+refused, for one) are in English in the Urdu screens too, as elsewhere in the product.
+
 ## Terms settled by the owner (2026-11-27)
 
 Three choices from the table below were settled, and every place was switched in the same

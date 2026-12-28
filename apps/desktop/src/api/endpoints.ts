@@ -128,6 +128,8 @@ import type {
   BackupFile,
   BackupRun,
   BackupSettings,
+  UpdatePermit,
+  UpdateSettings,
   BackupStatus,
   RestorePreview,
   RestoreResult,
@@ -576,6 +578,11 @@ export const api = {
     request<ReportCard[]>(`/exams/results/section/report-cards${qs({ section_id })}`),
   studentReportCard: (studentId: string, academic_year_id?: string) =>
     request<ReportCard>(`/exams/results/student/${studentId}${qs({ academic_year_id })}`),
+
+  // Updates (the desktop shell does the rest; see app/updates.ts)
+  updatePermit: () => request<UpdatePermit>("/updates/permit"),
+  saveUpdateSettings: (body: UpdateSettings) =>
+    request<UpdateSettings>("/updates/settings", { method: "PUT", body }),
 
   // Backup
   backupStatus: () => request<BackupStatus>("/backup/status"),

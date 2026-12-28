@@ -309,6 +309,17 @@ async fn look(conn: &mut PgConnection, migrator: &Migrator) -> Result<Look, sqlx
     })
 }
 
+/// Whether this connection's account may make the copy: create a database on its server.
+/// The bundled database's account always may; an external one is as its keeper set it.
+pub async fn may_copy(conn: &mut PgConnection) -> Result<bool, DbError> {
+    let may: Option<bool> = sqlx::query_scalar(
+        "SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(may.unwrap_or(false))
+}
+
 /// Whether a start that was cut short left its copy behind (without changing anything).
 pub async fn cut_short(place: &Place) -> Result<bool, DbError> {
     let mut beside = place.beside().await?;

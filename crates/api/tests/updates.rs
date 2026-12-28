@@ -405,6 +405,89 @@ async fn without_a_good_backup_the_update_does_not_start() {
     app.finish().await;
 }
 
+/// An external database whose account may not create another: the copy that makes a
+/// failed update undoable could not be made, so the update is refused before anything
+/// (no backup run, no attempt in the journal, nothing in the audit log).
+#[tokio::test]
+async fn where_no_copy_of_the_records_can_be_made_the_update_is_not_begun() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let role = format!("madrasa_plain_{}", uuid::Uuid::new_v4().simple());
+    for statement in [
+        format!("CREATE ROLE \"{role}\" LOGIN PASSWORD 'only-for-this-test' NOCREATEDB"),
+        format!("GRANT ALL ON SCHEMA public TO \"{role}\""),
+        format!("GRANT ALL ON ALL TABLES IN SCHEMA public TO \"{role}\""),
+        format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"{role}\""),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let scheme_end = db.url.find("://").unwrap() + 3;
+    let rest = &db.url[scheme_end..];
+    let host_and_database = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(rest);
+    let url = format!(
+        "{}{role}:only-for-this-test@{host_and_database}",
+        &db.url[..scheme_end]
+    );
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let folder = temp_dir("journal");
+    let state = AppState::new(pool.clone())
+        .await
+        .unwrap()
+        .with_updates_folder(&folder);
+    let app = App {
+        db: None,
+        app: router(state.clone()),
+        state,
+        folder,
+    };
+    let (principal, _school_id, backups) = app.school().await;
+
+    let (s, permit) = app.get("/updates/permit", &principal).await;
+    assert_eq!(s, StatusCode::OK, "{permit}");
+    assert_eq!(permit["may_install"], true);
+    let (s, refused) = app
+        .post(
+            "/updates/prepare",
+            &principal,
+            json!({ "to": next_version(), "how": "in_app" }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("may not create a database"), "{message}");
+    assert!(
+        message.ends_with("Madrasa was not updated and nothing was changed."),
+        "{message}"
+    );
+    let j = journal::load(&app.folder);
+    assert_eq!((j.attempt, j.outcome.is_none()), (None, true));
+    assert!(app.audited().await.is_empty());
+    let (s, runs) = app.get("/backup/runs", &principal).await;
+    assert_eq!(s, StatusCode::OK, "{runs}");
+    assert_eq!(runs.as_array().map(Vec::len), Some(0), "{runs}");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
+
+    std::fs::remove_dir_all(&backups).ok();
+    app.state.background.close().await;
+    std::fs::remove_dir_all(&app.folder).ok();
+    pool.close().await;
+    let dropped = format!("DROP OWNED BY \"{role}\"");
+    sqlx::query(sqlx::AssertSqlSafe(dropped))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let dropped = format!("DROP ROLE \"{role}\"");
+    sqlx::query(sqlx::AssertSqlSafe(dropped))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.cleanup().await;
+}
+
 // ---- the start that follows an update ---------------------------------------------------
 
 /// The program's own migrations, and after them what a newer program would bring.
@@ -767,4 +850,126 @@ async fn a_program_installed_by_hand_is_guarded_too() {
     std::fs::remove_dir_all(&backups).ok();
     std::fs::remove_dir_all(&folder).ok();
     db.cleanup().await;
+}
+
+// ---- what the desktop shell asks without a session -------------------------------------
+
+#[tokio::test]
+async fn anyone_may_ask_whether_the_school_looks_for_updates_and_nothing_more() {
+    let app = app!();
+    // Before there is a school: the default.
+    let (s, policy) = app.call(Method::GET, "/updates/policy", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{policy}");
+    assert_eq!(policy, json!({ "daily_check": true }));
+
+    let (principal, _school_id, backups) = app.school().await;
+    let (s, _) = app
+        .put(
+            "/updates/settings",
+            &principal,
+            json!({ "daily_check": false }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, policy) = app.call(Method::GET, "/updates/policy", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        policy,
+        json!({ "daily_check": false }),
+        "the answer, and nothing else"
+    );
+    // The permit says who is asking, for the journal.
+    let (_, permit) = app.get("/updates/permit", &principal).await;
+    assert_eq!(permit["who"]["name"], "Ayesha");
+    assert!(permit["who"]["user_id"].as_str().unwrap().len() >= 32);
+    std::fs::remove_dir_all(&backups).ok();
+    app.finish().await;
+}
+
+/// "Tonight": the person chose in the afternoon and went home. At eleven nobody is signed
+/// in, and the backup is asked for in their name. It is given only if they could still
+/// ask for it themselves.
+#[tokio::test]
+async fn an_update_planned_for_the_night_is_prepared_only_if_its_chooser_still_may() {
+    use madrasa_api::updates::{prepare_planned, Prepare};
+    let app = app!();
+    let (principal, school_id, backups) = app.school().await;
+    let _admin = app
+        .user_with_role(&school_id, "admin1", RoleCode::Admin)
+        .await;
+    let _teacher = app
+        .user_with_role(&school_id, "teach1", RoleCode::Teacher)
+        .await;
+    let id_of = |username: &'static str| {
+        let pool = app.state.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM users WHERE username = $1")
+                .bind(username)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let ask = || Prepare {
+        to: next_version(),
+        how: How::InApp,
+    };
+    let runs = || {
+        let pool = app.state.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backup_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Someone who never could.
+    let refused = prepare_planned(&app.state, id_of("teach1").await, ask())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    // Someone nobody knows.
+    let refused = prepare_planned(&app.state, uuid::Uuid::now_v7(), ask())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(runs().await, 0, "a refusal makes no backup");
+    assert_eq!(journal::load(&app.folder), journal::Journal::default());
+
+    // The administrator who chose "Tonight", still an administrator at eleven.
+    let admin_id = id_of("admin1").await;
+    let prepared = prepare_planned(&app.state, admin_id, ask())
+        .await
+        .expect("prepared in the administrator's name");
+    assert_eq!(prepared.backup.verify_status.as_deref(), Some("verified"));
+    let attempt = journal::load(&app.folder).attempt.unwrap();
+    assert_eq!(attempt.by.as_ref().unwrap().name, "admin1");
+    assert_eq!(attempt.stage, Stage::Prepared);
+    let log = app.audited().await;
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].0, Some(admin_id), "audited as theirs");
+
+    // The same administrator, whose account was closed in the evening.
+    let (s, b) = app
+        .call(
+            Method::PATCH,
+            &format!("/users/{admin_id}"),
+            Some(&principal),
+            Some(json!({ "is_active": false })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let refused = prepare_planned(&app.state, admin_id, ask())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(
+        refused.message.contains("can no longer install updates"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(runs().await, 1, "no second backup");
+    std::fs::remove_dir_all(&backups).ok();
+    app.finish().await;
 }

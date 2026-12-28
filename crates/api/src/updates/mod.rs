@@ -80,10 +80,29 @@ pub async fn save_settings(
     Ok(new)
 }
 
+/// What anyone may know, signed in or not: whether this school's PCs look for a new
+/// version by themselves. The desktop shell asks it for its daily timer, on a client PC
+/// through the proxy; nothing here says which version runs or lets anything be changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    pub daily_check: bool,
+}
+
+/// The policy of the school in this database; the default before a school exists.
+pub async fn policy(conn: &mut sqlx::PgConnection) -> Result<Policy, ApiError> {
+    let daily_check = match madrasa_db::schools::current(conn).await? {
+        Some(school) => load_settings(conn, school.id).await?.daily_check,
+        None => UpdateSettings::default().daily_check,
+    };
+    Ok(Policy { daily_check })
+}
+
 /// What the shell is told when it asks whether this person may install updates.
 #[derive(Debug, Clone, Serialize)]
 pub struct Permit {
     pub may_install: bool,
+    /// The person the session belongs to: written into the journal with what they choose.
+    pub who: Who,
     /// The version of the program that holds the records (on a client PC: its server's).
     pub version: &'static str,
     pub daily_check: bool,
@@ -159,14 +178,63 @@ pub async fn prepare(
     user: &CurrentUser,
     ask: Prepare,
 ) -> Result<Prepared, ApiError> {
+    let who = Who {
+        user_id: user.user.id,
+        name: user.user.full_name.clone(),
+    };
+    prepare_for(state, who, user.user.school_id, ask).await
+}
+
+/// [`prepare`] for an update that a person chose earlier to have installed in the night:
+/// nobody is signed in at that hour, so there is no session to ask with. The desktop shell
+/// calls this in its own process (it is not a route). The choice is not taken on trust:
+/// the person must still exist, still be active, and still hold `updates.manage` now.
+pub async fn prepare_planned(
+    state: &AppState,
+    chosen_by: Uuid,
+    ask: Prepare,
+) -> Result<Prepared, ApiError> {
+    let mut c = state.pool.acquire().await?;
+    let gone = || {
+        ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "forbidden",
+            "The person who planned this update can no longer install updates. Someone \
+             who may has to choose again.",
+        )
+    };
+    let user = match madrasa_db::users::get(&mut c, chosen_by).await {
+        Ok(user) if user.is_active && user.deleted_at.is_none() => user,
+        Ok(_) | Err(madrasa_db::DbError::NotFound(_)) => return Err(gone()),
+        Err(e) => return Err(e.into()),
+    };
+    let codes = madrasa_db::roles::permission_codes_for_user(&mut c, user.id).await?;
+    let held =
+        madrasa_core::permissions::PermissionSet::from_codes(codes.iter().map(String::as_str));
+    if !held.contains(madrasa_core::permissions::Permission::UpdatesManage) {
+        return Err(gone());
+    }
+    drop(c);
+    let who = Who {
+        user_id: user.id,
+        name: user.full_name.clone(),
+    };
+    prepare_for(state, who, user.school_id, ask).await
+}
+
+async fn prepare_for(
+    state: &AppState,
+    who: Who,
+    school_id: Uuid,
+    ask: Prepare,
+) -> Result<Prepared, ApiError> {
     if ask.how == How::ByHand {
         return Err(ApiError::validation(
             "An update asked for through the app is \"in_app\" or \"file\".",
         ));
     }
     let to = newer(&ask.to)?;
-    let school_id = user.user.school_id;
-    let actor = user.actor();
+    let actor = Actor::user(who.user_id, school_id);
     {
         let mut c = state.pool.acquire().await?;
         if !crate::backup::can_run_unattended(&mut c, school_id).await? {
@@ -177,16 +245,27 @@ pub async fn prepare(
             ));
         }
     }
+    {
+        // The way back from a failed update is a copy of the records made at the next
+        // start (ADR 0015 §3). Where that copy cannot be made, the update is not begun.
+        let mut c = state.pool.acquire().await?;
+        if !madrasa_db::guard::may_copy(&mut c).await? {
+            return Err(ApiError::conflict(
+                "Madrasa keeps a copy of the school's records while it updates, so that a \
+                 failed update can be undone, and the account it uses on this database \
+                 server may not create a database. Ask whoever keeps the database server to \
+                 allow it, or update by running the new installer. Madrasa was not updated \
+                 and nothing was changed.",
+            ));
+        }
+    }
     let folder = state.updates.as_ref().clone();
     let attempt = Attempt {
         id: Uuid::now_v7(),
         from: VERSION.to_string(),
         to: Some(to.to_string()),
         how: ask.how,
-        by: Some(Who {
-            user_id: user.user.id,
-            name: user.user.full_name.clone(),
-        }),
+        by: Some(who),
         school_id: Some(school_id),
         started_at: Utc::now(),
         backup: None,
