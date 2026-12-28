@@ -5,6 +5,8 @@ Installers are built by GitHub Actions (`.github/workflows/release.yml`):
 - **Tagged release**: push a tag `vX.Y.Z` on `main`. The workflow builds the Linux `.deb` and
   AppImage and the Windows NSIS installer with the bundled PostgreSQL, and creates a **draft
   pre-release** on GitHub with the files attached. Review the draft, edit the notes, publish.
+  Once the update key is set up (below), the draft also holds a `.sig` file for each
+  installer and `latest.json`.
 - **Manual build**: run the "Release" workflow from the Actions tab (`workflow_dispatch`).
   It builds the same installers and uploads them as workflow artifacts (`madrasa-ubuntu-22.04`,
   `madrasa-windows-latest`) without creating a release.
@@ -41,8 +43,10 @@ Debian 12, Ubuntu 22.04 and Ubuntu 24.04 containers and fails if a library is mi
 other job runs on `ubuntu-24.04`, pinned rather than `ubuntu-latest`, so a runner image
 change is a decision.
 
-Installers are **unsigned** for now; Windows SmartScreen and Linux package tools warn about
-that. Code signing is tracked for a later milestone.
+The installers carry **no code-signing certificate** for now; Windows SmartScreen and Linux
+package tools warn about that. Code signing is tracked for a later milestone. This is a
+different thing from the **update key** below, which is what an installed Madrasa checks
+before it replaces itself.
 
 ## Pre-releases for testers (`vX.Y.Z-alpha`, `-beta`)
 
@@ -74,6 +78,118 @@ Tags and releases must be created by a person with push rights; the Claude Code 
 session cannot create tags or releases (its GitHub proxy refuses those API paths), it can
 only run the manual build (Actions → Release → Run workflow) that uploads the installers as
 workflow artifacts.
+
+## The update key: needed before installs can update themselves
+
+An installed Madrasa only takes an update that was signed with the project's update key
+(ADR 0015). The key has two halves:
+
+- the **private key**, which signs. Only you have it. It is never in the repository, and
+  reaches the Release workflow through two GitHub secrets;
+- the **public key**, which checks. It is not a secret: it is committed in
+  `apps/desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and built into every
+  install.
+
+Until both are in place the Release workflow builds the installers as before, without
+signatures and without `latest.json`, and says so in a notice on the run; an install built
+without a public key says it cannot update itself and accepts nothing.
+
+The app's own side (Settings → Updates) is being built in stages, listed in
+`docs/TASKS-UPDATES.md`. What exists today is this page's side, signing and the manifest,
+and the check in the program that refuses anything not signed with the key.
+
+Set the key up once:
+
+1. On a computer you trust, in a checkout of this repository with `pnpm install` done, make
+   the key. Choose a strong password when asked:
+
+   ```bash
+   pnpm --dir apps/desktop exec tauri signer generate -w "$HOME/madrasa-update.key"
+   ```
+
+   This writes two files outside the repository: `madrasa-update.key` (private) and
+   `madrasa-update.key.pub` (public).
+2. **Keep `madrasa-update.key` and its password safe, in two places, outside the
+   repository.** If the key is lost, no install can ever be updated from inside the app
+   again: every school installs one build by hand that carries a new key. If it leaks,
+   someone else can make packages that installs accept; change the key at once (below).
+3. In the repository's settings (Secrets and variables → Actions) add two secrets:
+
+   | Secret | Value |
+   | --- | --- |
+   | `TAURI_SIGNING_PRIVATE_KEY` | The whole content of `madrasa-update.key` (one long line) |
+   | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The password chosen in step 1 |
+
+4. Put the content of `madrasa-update.key.pub` (one long line) into
+   `apps/desktop/src-tauri/tauri.conf.json` as the value of `plugins.updater.pubkey`, and
+   merge that through a pull request like any change. A unit test fails if the value is
+   not a public key.
+5. Run the Release workflow by hand once. In the *Preflight* job, the step *The update key*
+   must say "The signing key matches the public key built into the app", and the run must
+   have an artifact `update-manifest` holding `latest.json` with three entries
+   (`windows-x86_64-nsis`, `linux-x86_64-appimage`, `linux-x86_64-deb`).
+
+You can make the same check on your own computer, before touching the secrets (the key is
+read from the environment and nothing of it is printed; needs `jq` and `minisign`):
+
+```bash
+TAURI_SIGNING_PRIVATE_KEY="$(cat "$HOME/madrasa-update.key")" \
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD='the password' \
+UPDATE_PUBLIC_KEY="$(cat "$HOME/madrasa-update.key.pub")" \
+scripts/check-update-key.sh
+```
+
+What the workflow does with the key:
+
+- *Preflight* stops the release, before anything is built, when the private key in the
+  secrets is not the pair of the committed public key (every install would refuse every
+  package), when the password is wrong, or when the secrets are set but no public key is
+  committed. It also stops a tag whose number an already published release carries:
+  installs order versions by number alone, so `v0.6.3-beta` after `v0.6.3-alpha` would
+  never be offered to anyone. Give every release a new number.
+- Each *Build* job signs its installers (`scripts/sign-update.sh`): the Windows setup
+  program, the AppImage and the `.deb`. The signature covers the file and the version
+  number, and is attached to the draft release as a `.sig` file beside each installer.
+  "Install from file" on an offline school's PC needs the installer **and** its `.sig`.
+- *Update manifest* writes `latest.json` (`scripts/update-manifest.sh`) and attaches it to
+  the draft. It names the package for each kind of install and carries its signature. An
+  install finds a release's update through this file; a release without it is offered to
+  no one.
+
+On the draft release, leave the `.sig` files and `latest.json` where they are. **Publishing
+the release is what offers it to schools**: installs never see a draft. A release published
+as a pre-release with a label (`-alpha`, `-beta`) is offered to installs that carry a label
+themselves; an install of a plain version is only offered plain releases.
+
+The first release that carries the public key cannot be installed from inside the app by
+anything older, because older builds have no updater: schools install that one by hand.
+
+Nothing of the key is written to a log: the scripts take the key and its password from the
+environment, never from a command line or a file in the repository. CI never has the key.
+It makes its own for each run, signs that run's installers with it, and throws it away
+with the runner; unit tests do the same.
+
+### The `.deb`, and an apt repository later
+
+A `.deb` install does not replace itself: files under `/usr` belong to the package system.
+Madrasa shows such an install that a newer version exists, with a link to download the new
+`.deb`, which is installed over the old one (`sudo apt install ./Madrasa_X.Y.Z_amd64.deb`).
+The `.deb` is signed and listed in `latest.json` like the other two, so that "Install from
+file" can check it.
+
+The later path is an apt repository, so that `apt upgrade` brings Madrasa with the rest of
+the system. It is not built. What it needs: a place to serve it (GitHub Pages will do), the
+repository's index made by `reprepro` or `aptly` in the Release workflow, and its own
+signing key (a GPG key, a third key beside the two above, added to each PC once with the
+repository's line in `/etc/apt/sources.list.d/`). Until then the download link is the way.
+
+### Changing the key
+
+Only when it is lost or has leaked. Make a new key (step 1), replace both secrets, commit
+the new public key, and release. Installs that carry the old public key refuse the new
+packages, by design, so **every school installs that one release by hand** (the setup
+program, the AppImage or the `.deb` over the existing install; data is kept). Say so at the
+top of the release notes. From then on updates work again.
 
 ## The user manual (PDF)
 

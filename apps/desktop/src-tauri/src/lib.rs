@@ -5,6 +5,7 @@
 mod backend;
 mod logfile;
 mod mode;
+pub mod update;
 
 use backend::Backend;
 use madrasa_api::bootstrap::default_data_dir;
@@ -133,6 +134,7 @@ pub fn run_bounded(memory: madrasa_runtime::memory::Bound) {
     tracing::debug!(closed, "WebView folders made private");
 
     tauri::Builder::default()
+        .plugin(update::plugin())
         .setup(|app| {
             let shell = Shell {
                 backend: Mutex::new(None),

@@ -23,21 +23,22 @@ The design is in `docs/adr/0015-in-app-updates.md`. Read it first.
 
 ## Stage 1: signed packages, and refusing what is not ours
 
-- [ ] `tauri-plugin-updater` in the desktop shell; `plugins.updater` in `tauri.conf.json`
+- [x] `tauri-plugin-updater` in the desktop shell; `plugins.updater` in `tauri.conf.json`
       with `requireSignedVersion` and an empty `pubkey` until the owner commits theirs; no
       updater permission for the window.
-- [ ] `crates/core/src/update.rs`: versions (numbers decide, labels do not), which releases
+- [x] `crates/core/src/update.rs`: versions (numbers decide, labels do not), which releases
       an install is offered, picking the newest. Tests.
-- [ ] The shell verifies a package through the plugin (online metadata, or a file with its
+- [x] The shell verifies a package through the plugin (online metadata, or a file with its
       `.sig`). Tests: unsigned, signed with another key, altered after signing, version in
       the manifest different from the signed one, a package for another kind of install,
       no key built in: all refused, each with its own message. A good package is accepted.
-- [ ] Release workflow: preflight (the secret's key matches the committed public key; the
+- [x] Release workflow: preflight (the secret's key matches the committed public key; the
       number is new), signing of the three installers, `.sig` files attached,
       `latest.json` written by `scripts/update-manifest.sh` and attached.
-- [ ] CI: the desktop build signs with a throwaway key, writes the manifest and verifies
-      both with the app's own code.
-- [ ] `docs/RELEASING.md`: making the key, the two secrets, committing the public key,
+- [x] CI: the desktop build signs the real installers with a throwaway key (Linux and
+      Windows), writes the manifest, and checks each signature with `minisign`; in the Rust
+      job a test runs the same scripts and has the app's own code verify what they made.
+- [x] `docs/RELEASING.md`: making the key, the two secrets, committing the public key,
       what losing or leaking it means, the apt repository as the later path for `.deb`.
 
 ## Stage 2: the safety net
