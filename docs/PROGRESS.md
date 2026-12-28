@@ -3001,6 +3001,15 @@ three are fixed in the same pull request, because it cannot be green otherwise.
 - For the owner, before a school can use it: make the signing key and add the two secrets
   and the public key (stage 1 writes the steps into `docs/RELEASING.md`). Until then a
   build says it cannot check for updates.
+- CI was red on this pull request on one thing that is not its own: an advisory published
+  on 2026-12-26 against `zbus` 5 (RUSTSEC-2026-0724; any local program on the same D-Bus
+  can cut a program off from it; corrected only in zbus 6.9). `zbus` came in through
+  `tauri-plugin-opener` alone, which the desktop shell loaded and nothing in the app ever
+  called, and no 2.x release of that plugin takes zbus 6. The plugin is removed rather than
+  the advisory ignored: `zbus` is no longer built into Madrasa (33 crates fewer in
+  `Cargo.lock`). Tested: the shell builds and its tests pass, `cargo audit`, `cargo deny
+  check` and `pnpm audit --audit-level high` pass. Stage 3 opens the release page with a
+  command of its own, for our own links only.
 
 ## Brand identity
 
