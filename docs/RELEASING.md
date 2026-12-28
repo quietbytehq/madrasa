@@ -94,9 +94,13 @@ Until both are in place the Release workflow builds the installers as before, wi
 signatures and without `latest.json`, and says so in a notice on the run; an install built
 without a public key says it cannot update itself and accepts nothing.
 
-The app's own side (Settings → Updates) is being built in stages, listed in
-`docs/TASKS-UPDATES.md`. What exists today is this page's side, signing and the manifest,
-and the check in the program that refuses anything not signed with the key.
+The app's own side is built: Settings → Updates in the desktop app, the backup before an
+update and the way back after a failed one, the order between a school server and its
+client PCs, and the notice in the hub's console (`docs/TASKS-UPDATES.md` lists the stages;
+the user guide's section "Updating Madrasa" describes it for a school). None of it can
+bring a school a new version until the key below exists, and no real update has yet been
+installed on a real PC: `TESTING.md` section 14 is that test, for the first release that
+carries the key.
 
 Set the key up once:
 
