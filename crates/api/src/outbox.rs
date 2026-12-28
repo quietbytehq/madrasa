@@ -1610,11 +1610,15 @@ mod tests {
                 r#"{"entries":[]}"#,
             ),
         ] {
-            let started = std::time::Instant::now();
             let (status, answer, _) =
                 through(&outbox, method.clone(), &path, body, &asked, None).await;
-            assert!(
-                started.elapsed() < Duration::from_millis(500),
+            // Not a stopwatch: keeping a change costs a write to the disk that is waited
+            // for and, on Windows, a run of `icacls` to close the file to other accounts,
+            // which took over half a second on a busy CI runner. Waiting for the server
+            // means asking it, and that is counted.
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                0,
                 "nothing waits for a server that is known to be away"
             );
             if path.ends_with("check-duplicates") {
