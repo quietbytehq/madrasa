@@ -206,6 +206,9 @@ pub struct Updates<R: Runtime> {
     busy: Mutex<Option<Busy>>,
     /// One thing at a time: a check, a download, an install.
     gate: tokio::sync::Mutex<()>,
+    /// Client PC: the server version this PC, being behind it, has already looked for
+    /// since it started. One look for each; after that the daily look.
+    looked_for_server: Mutex<Option<String>>,
 }
 
 const RUNNING: &str = madrasa_api::VERSION;
@@ -229,6 +232,7 @@ impl<R: Runtime> Updates<R> {
             running: RUNNING.to_string(),
             busy: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
+            looked_for_server: Mutex::new(None),
         }
     }
 
@@ -838,12 +842,47 @@ impl<R: Runtime> Updates<R> {
             }
             Due::NotYet => {}
         }
-        if state.check_is_due(now) && self.world.daily_check().await == Some(true) {
-            let Ok(_one) = self.one_at_a_time() else {
-                return;
-            };
-            self.look().await;
+        if state.check_is_due(now) {
+            if self.world.daily_check().await == Some(true) {
+                let Ok(_one) = self.one_at_a_time() else {
+                    return;
+                };
+                self.look().await;
+            }
+            return;
         }
+        // A client PC whose school server has gone ahead is offered the server's version
+        // the same minute, not at tomorrow's look (ADR 0015 §4). Once for each version of
+        // the server, and only where the school lets its PCs look by themselves.
+        let Some(Place::Client {
+            server: Some(server),
+        }) = self.world.place().await
+        else {
+            return;
+        };
+        let server = server.number();
+        let behind = Version::parse(&server).is_some_and(|s| s.is_newer_than(&self.version()));
+        let waiting = state
+            .offer
+            .as_ref()
+            .is_some_and(|o| same(&o.version, &server));
+        let looked = self
+            .looked_for_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            == Some(server.as_str());
+        if !behind || waiting || looked || self.world.daily_check().await != Some(true) {
+            return;
+        }
+        let Ok(_one) = self.one_at_a_time() else {
+            return;
+        };
+        *self
+            .looked_for_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(server);
+        self.look().await;
     }
 
     // ---- at the start -------------------------------------------------------------------
@@ -1780,6 +1819,56 @@ mod tests {
             assert_eq!(pc.world.did(), ["releases", "releases"]);
             // Looking never installs.
             assert_eq!(std::fs::read(&pc.program).unwrap(), OLD_PROGRAM);
+        });
+    }
+
+    #[test]
+    fn a_client_pc_whose_server_has_gone_ahead_is_offered_its_version_the_same_minute() {
+        let at = |server: &str| Place::Client {
+            server: Version::parse(server),
+        };
+        let first = pc(Some(Install::AppImage), at(madrasa_api::VERSION));
+        run(async {
+            // Two releases are out; the school server still runs this PC's version.
+            first.world.publish(&first.signer, NEWER, "notes");
+            first.world.publish(&first.signer, NEWEST, "newer notes");
+            first.updates.tick().await;
+            assert_eq!(first.world.did(), ["releases"]);
+            assert_eq!(first.updates.status().await.offer, None);
+
+            // An hour later the server is updated, to the first of the two. This PC is
+            // offered exactly that version at its next minute, not the newest one, and
+            // not tomorrow.
+            first.world.later(Duration::hours(1));
+            *first.world.place.lock().unwrap() = Some(at(NEWER));
+            first.updates.tick().await;
+            let offer = first.updates.status().await.offer.unwrap();
+            assert_eq!((offer.version.as_str(), offer.announce), (NEWER, true));
+            // It does not look again every minute.
+            first.world.forget();
+            for _ in 0..3 {
+                first.world.later(Duration::minutes(1));
+                first.updates.tick().await;
+            }
+            assert_eq!(first.world.did(), Vec::<String>::new());
+        });
+
+        // Where the school turned the daily look off, this PC does not go out by itself:
+        // the frame says it is behind (the proxy knows that without the internet), and a
+        // person looks or brings a file.
+        let quiet = pc(Some(Install::AppImage), at(madrasa_api::VERSION));
+        run(async {
+            quiet.world.publish(&quiet.signer, NEWER, "notes");
+            quiet.updates.check_now(TOKEN).await.unwrap();
+            quiet.world.forget();
+            *quiet.world.daily.lock().unwrap() = Some(false);
+            *quiet.world.place.lock().unwrap() = Some(at(NEWER));
+            quiet.world.later(Duration::hours(1));
+            quiet.updates.tick().await;
+            assert_eq!(quiet.world.did(), Vec::<String>::new());
+            assert_eq!(quiet.updates.status().await.offer, None);
+            quiet.updates.check_now(TOKEN).await.unwrap();
+            assert_eq!(quiet.updates.status().await.offer.unwrap().version, NEWER);
         });
     }
 

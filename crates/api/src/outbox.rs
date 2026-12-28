@@ -44,6 +44,7 @@ use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use crate::offline::{self, idempotency};
+use madrasa_core::update::{agreement, Agreement, Version};
 
 /// Local endpoints of the proxy, never forwarded.
 pub const LOCAL_PREFIX: &str = "/__madrasa/outbox";
@@ -189,6 +190,28 @@ struct Inner {
     since: DateTime<Utc>,
     last_contact: Option<DateTime<Utc>>,
     needs_sign_in: Option<Uuid>,
+    /// What the school server said it runs, the last time it was asked. `None`: not asked
+    /// since the link was last lost, or ever. Nothing is sent to a server not yet heard.
+    server: Option<Heard>,
+}
+
+/// The school server's answer about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Heard {
+    /// As the server wrote it. `None`: it answered without a version this program can read.
+    version: Option<String>,
+}
+
+/// This PC's program beside the school server's (ADR 0015 §4): **a client never runs ahead
+/// of its server.**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    /// The server has not said which version it runs since the link was last lost.
+    Unknown,
+    /// The same version, or this PC is behind (it is asked to update and keeps working).
+    Agreed,
+    /// This PC is ahead: nothing goes to the server until the two agree.
+    Ahead { server: String },
 }
 
 /// What the top bar and the "waiting" panel read (`GET /__madrasa/outbox/status`).
@@ -199,6 +222,11 @@ pub struct Status {
     pub last_contact: Option<DateTime<Utc>>,
     pub waiting: usize,
     pub needs_sign_in: bool,
+    /// The version of Madrasa on this PC, and the school server's when it has said so.
+    pub program: &'static str,
+    pub server_version: Option<String>,
+    /// How the two stand, once both are known.
+    pub order: Option<Agreement>,
     pub items: Vec<ItemView>,
     pub failed: Vec<Failed>,
     pub overwritten: Vec<OverwrittenRecord>,
@@ -283,6 +311,7 @@ impl Outbox {
                 since: Utc::now(),
                 last_contact: None,
                 needs_sign_in: None,
+                server: None,
             }),
             wake: Arc::new(Notify::new()),
         };
@@ -448,7 +477,45 @@ impl Outbox {
             inner.link = Link::Reconnecting;
             inner.since = now;
         }
+        // Whatever comes back may be another version (a server updated, or restored to
+        // before its update): it is asked again before anything is sent to it.
+        inner.server = None;
         settle(&mut inner, now);
+    }
+
+    /// The school server said which version it runs (`None`: it did not say).
+    pub async fn heard(&self, version: Option<String>) {
+        self.inner.lock().await.server = Some(Heard { version });
+    }
+
+    /// How this PC's program stands beside the school server's.
+    pub async fn order(&self) -> Order {
+        order_of(crate::VERSION, self.inner.lock().await.server.as_ref())
+    }
+
+    /// Ask the school server which version it runs. `true`: it answered.
+    pub async fn learn(&self, client: &reqwest::Client, upstream: &str) -> bool {
+        let health = client
+            .get(format!("{upstream}/api/v1/health"))
+            .timeout(HEARTBEAT_TIMEOUT)
+            .send()
+            .await;
+        match health {
+            Ok(r) if r.status().is_success() => {
+                let version = r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
+                self.heard(version).await;
+                self.reached().await;
+                true
+            }
+            _ => {
+                self.unreachable().await;
+                false
+            }
+        }
     }
 
     pub async fn link(&self) -> Link {
@@ -464,12 +531,23 @@ impl Outbox {
     pub async fn status(&self) -> Status {
         let mut inner = self.inner.lock().await;
         settle(&mut inner, Utc::now());
+        let server_version = inner.server.as_ref().and_then(|h| h.version.clone());
+        let order = match (
+            Version::parse(crate::VERSION),
+            server_version.as_deref().and_then(Version::parse),
+        ) {
+            (Some(program), Some(server)) => Some(agreement(&program, &server)),
+            _ => None,
+        };
         Status {
             link: inner.link,
             since: inner.since,
             last_contact: inner.last_contact,
             waiting: inner.items.len(),
             needs_sign_in: inner.needs_sign_in.is_some(),
+            program: crate::VERSION,
+            server_version,
+            order,
             items: inner
                 .items
                 .iter()
@@ -628,6 +706,11 @@ impl Outbox {
     pub async fn flush(&self, client: &reqwest::Client, upstream: &str) -> usize {
         let mut done = 0;
         loop {
+            // Only to a server that has said which version it runs, and never from a PC
+            // that is ahead of it: what waits keeps waiting until the two agree.
+            if self.order().await != Order::Agreed {
+                return done;
+            }
             let (mut item, token) = {
                 let inner = self.inner.lock().await;
                 if inner.needs_sign_in.is_some() {
@@ -844,23 +927,52 @@ impl Outbox {
                 drop(me);
                 let _ = tokio::time::timeout(pause, wake.notified()).await;
                 let Some(me) = weak.upgrade() else { return };
-                let health = client
-                    .get(format!("{upstream}/api/v1/health"))
-                    .timeout(HEARTBEAT_TIMEOUT)
-                    .send()
-                    .await;
-                match health {
-                    Ok(r) if r.status().is_success() => {
-                        me.reached().await;
-                        if me.waiting().await > 0 {
-                            me.flush(&client, &upstream).await;
-                        }
-                    }
-                    _ => me.unreachable().await,
+                if me.learn(&client, &upstream).await && me.waiting().await > 0 {
+                    me.flush(&client, &upstream).await;
                 }
             }
         });
     }
+}
+
+/// The rule itself, apart from where the two versions come from. A server that answers
+/// without a version this program can read is not refused: there is nothing to compare.
+fn order_of(program: &str, server: Option<&Heard>) -> Order {
+    let Some(heard) = server else {
+        return Order::Unknown;
+    };
+    let versions = (
+        Version::parse(program),
+        heard.version.as_deref().and_then(Version::parse),
+    );
+    match versions {
+        (Some(program), Some(server)) if agreement(&program, &server) == Agreement::ClientNewer => {
+            Order::Ahead {
+                server: server.number(),
+            }
+        }
+        _ => Order::Agreed,
+    }
+}
+
+/// What a PC that is ahead of its school server is told, whatever it asked for.
+pub fn ahead_response(server: &str) -> Response<Body> {
+    let program = Version::parse(crate::VERSION)
+        .map(|v| v.number())
+        .unwrap_or_else(|| crate::VERSION.to_string());
+    json_response(
+        StatusCode::CONFLICT,
+        &json!({ "error": {
+            "code": "client_newer_than_server",
+            "message": format!(
+                "This PC runs Madrasa {program} and the school server runs {server}. A PC \
+                 must not run a newer Madrasa than the school server. Update Madrasa on the \
+                 school server; this PC works again as soon as the two agree. Nothing from \
+                 this PC was sent."
+            ),
+            "details": { "client": program, "server": server },
+        } }),
+    )
 }
 
 /// "Reconnecting" becomes "Offline" by the clock: fifteen seconds after the server's last
@@ -1036,6 +1148,9 @@ fn needs_server(path: &str) -> bool {
         "/api/v1/fees/vouchers/generate",
         "/api/v1/fees/late-fees/run",
         "/api/v1/timetable/generate",
+        // Whether an update may be installed is asked of the server at that moment; a
+        // change to the school's update setting is not left waiting either.
+        "/api/v1/updates",
     ];
     let path = bare(path);
     if LIVE.iter().any(|p| path.starts_with(p)) {
@@ -1364,6 +1479,61 @@ mod tests {
         assert_eq!(lost[0].yours, "0322");
         assert_eq!(lost[0].kept, "0311");
         assert_eq!(lost[0].label, "Ali");
+    }
+
+    #[test]
+    fn a_pc_is_ahead_only_when_its_number_is_higher_than_the_servers() {
+        let heard = |v: Option<&str>| Heard {
+            version: v.map(str::to_string),
+        };
+        // Not heard: nothing is known, and nothing is sent on a guess.
+        assert_eq!(order_of("0.6.2", None), Order::Unknown);
+        for (program, server, expected) in [
+            ("0.6.2", "0.6.2", Order::Agreed),
+            // Behind: asked to update, keeps working.
+            ("0.6.2", "0.7.0", Order::Agreed),
+            ("0.6.2", "0.6.10", Order::Agreed),
+            // Labels do not decide: an alpha of the same number agrees.
+            ("0.6.2-alpha", "0.6.2", Order::Agreed),
+            ("0.6.2", "v0.6.2-alpha", Order::Agreed),
+            (
+                "0.7.0",
+                "0.6.2",
+                Order::Ahead {
+                    server: "0.6.2".into(),
+                },
+            ),
+            (
+                "0.6.10-alpha",
+                "0.6.9",
+                Order::Ahead {
+                    server: "0.6.9".into(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                order_of(program, Some(&heard(Some(server)))),
+                expected,
+                "{program} beside {server}"
+            );
+        }
+        // A server that answers without a version to read cannot be compared: not refused.
+        assert_eq!(order_of("0.6.2", Some(&heard(None))), Order::Agreed);
+        assert_eq!(
+            order_of("0.6.2", Some(&heard(Some("something else")))),
+            Order::Agreed
+        );
+    }
+
+    #[test]
+    fn asking_about_updates_is_never_left_in_the_line() {
+        for path in [
+            "/api/v1/updates/prepare",
+            "/api/v1/updates/permit",
+            "/api/v1/updates/settings",
+        ] {
+            assert!(needs_server(path), "{path}");
+        }
     }
 
     #[test]

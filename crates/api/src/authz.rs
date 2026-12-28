@@ -1579,6 +1579,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         Access::Any(&[P::TransportManage]),
     ),
     // updates
+    ("GET", "/updates/hub", Access::Any(&[P::UpdatesManage])),
     ("GET", "/updates/permit", Access::Any(&[P::UpdatesManage])),
     ("GET", "/updates/policy", Access::Public),
     ("POST", "/updates/prepare", Access::Any(&[P::UpdatesManage])),

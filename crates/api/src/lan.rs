@@ -496,6 +496,11 @@ async fn forward(State(p): State<ProxyState>, req: Request<Body>) -> Response<Bo
     if parts.method == Method::OPTIONS {
         return crate::outbox::preflight(&parts.headers);
     }
+    // A PC that is ahead of its school server is refused here, whatever it asks for: no
+    // request goes to the server and nothing is put in the line (ADR 0015 §4).
+    if let crate::outbox::Order::Ahead { server } = outbox.order().await {
+        return crate::outbox::ahead_response(&server);
+    }
     let method = parts.method.clone();
     let headers = parts.headers.clone();
     let send_bytes = bytes.clone();
@@ -508,10 +513,47 @@ async fn forward(State(p): State<ProxyState>, req: Request<Body>) -> Response<Bo
         |key| {
             let p = p.clone();
             let headers = headers.clone();
-            async move { send_upstream(&p, &method, &path, &headers, send_bytes, key).await }
+            let outbox = Arc::clone(&outbox);
+            async move {
+                if let Some(refused) = before_sending(&p, &outbox).await {
+                    return refused;
+                }
+                send_upstream(&p, &method, &path, &headers, send_bytes, key).await
+            }
         },
     )
     .await
+}
+
+/// The last look before a request leaves this PC: the school server must have said which
+/// version it runs since the link was last lost, and this PC must not be ahead of it.
+/// `None`: send it.
+async fn before_sending(
+    p: &ProxyState,
+    outbox: &Arc<crate::outbox::Outbox>,
+) -> Option<crate::outbox::Upstream> {
+    use crate::outbox::{Order, Upstream};
+    if outbox.order().await == Order::Unknown && !outbox.learn(&p.client, &p.upstream).await {
+        return Some(Upstream::NotSent(
+            "The school server could not be reached: it did not answer when asked which \
+             version it runs."
+                .into(),
+        ));
+    }
+    match outbox.order().await {
+        Order::Ahead { server } => {
+            let (parts, body) = crate::outbox::ahead_response(&server).into_parts();
+            let body = axum::body::to_bytes(body, MAX_BODY)
+                .await
+                .unwrap_or_default();
+            Some(Upstream::Answered {
+                status: parts.status,
+                headers: parts.headers,
+                body,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Did this failed request never leave this PC? Then sending it again cannot do anything

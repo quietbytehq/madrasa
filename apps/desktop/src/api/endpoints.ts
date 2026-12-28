@@ -128,6 +128,7 @@ import type {
   BackupFile,
   BackupRun,
   BackupSettings,
+  UpdateHub,
   UpdatePermit,
   UpdateSettings,
   BackupStatus,
@@ -581,6 +582,7 @@ export const api = {
 
   // Updates (the desktop shell does the rest; see app/updates.ts)
   updatePermit: () => request<UpdatePermit>("/updates/permit"),
+  updateHub: (to: string) => request<UpdateHub>(`/updates/hub${qs({ to })}`),
   saveUpdateSettings: (body: UpdateSettings) =>
     request<UpdateSettings>("/updates/settings", { method: "PUT", body }),
 

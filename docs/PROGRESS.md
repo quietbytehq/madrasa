@@ -3235,6 +3235,72 @@ three are fixed in the same pull request, because it cannot be green otherwise.
     "could not look" and tries again the next day.
   - Not built: resuming a download that was cut. A cut download starts again.
 
+### 2026-12-28 — Stage 4: the school server first, then its client PCs
+
+- Done:
+  - **This PC's proxy knows which version the school server runs** (`crates/api/src/outbox.rs`):
+    it reads it from the heartbeat it already makes every two seconds, forgets it whenever
+    the server stops answering (what comes back may be another version), and reports it
+    with its own (`GET /__madrasa/outbox/status`: `program`, `server_version`, `order`).
+  - **A PC ahead of its school server is refused by its own proxy**, in the backend: every
+    request, signing in included, is answered `409 client_newer_than_server` with the two
+    versions and which PC to update; nothing is sent to the server, nothing new is put in
+    the line, and what already waits keeps waiting until the two agree. Nothing leaves this
+    PC for a server that has not yet said which version it runs: the first request after
+    a start, or after the link was lost, asks first.
+  - **The screen for that** (`apps/desktop/src/app/OrderGate.tsx`) stands above everything
+    that talks to the server: the two versions, that the school server is the PC to update
+    and where, how many changes are kept waiting. It steps aside by itself when the two
+    agree, and stays when the server merely goes out of reach.
+  - **A PC behind its school server keeps working and is told** in the app's frame: those
+    who may install get "Update this PC"; everyone else is told whom to ask. Settings →
+    Updates on a client shows the school server's version. Where the school lets its PCs
+    look by themselves, the shell looks for the server's version the same minute it learns
+    it is behind (once for each version), instead of at tomorrow's look.
+  - A client is offered **exactly its server's version** and nothing newer, from the release
+    or from a file (the rule and its refusals came with stages 1 and 3; the shell now takes
+    the server's version from its proxy, which answers also when it refuses everything
+    else).
+  - **Head office first** (`GET /updates/hub?to=<version>`, `updates.manage`): before the
+    choice is made, the PC with the records asks its hub which version it runs. When the
+    hub is behind the version about to be installed, the dialog says so with the hub's
+    name and version and why (a hub does not take records from a school with a newer
+    layout). It is said, not decided for the school. A school that has joined no hub, or
+    whose hub does not answer in five seconds, is told nothing and is not held up.
+  - Questions about updates are never left in the offline line (`/api/v1/updates/…` always
+    needs the server).
+  - 13 new strings, English and Urdu (the Urdu is in `docs/urdu-review.md`).
+- Tested:
+  - **Through the real API over TLS and the real proxy** (`crates/api/tests/offline.rs`):
+    the server goes away, a student is entered and waits; the server comes back as an
+    older version; for five seconds of heartbeats nothing is sent; reads, a change, a
+    settings change and signing in are each refused with the message, the change is not
+    queued, the server's student count and audit log do not move; the app is closed and
+    opened again and its very first request is refused; the server is updated, and the
+    student arrives exactly once. A second test: a PC behind its server is told and
+    keeps working. With the guard on the queue taken out, the first test fails.
+  - The rule by itself (labels do not decide; a server that states no readable version
+    is not refused; not heard is not known) and that update questions are never queued.
+  - The hub question against a real hub (`crates/api/tests/nexus_link.rs`): not joined,
+    joined and behind, joined and level, nobody signed in, hub away (answered at once,
+    with nothing claimed).
+  - The shell (49 tests): a client whose server goes ahead is offered the server's
+    version at its next minute and not the newest release, does not look again every
+    minute, and does not go out by itself where the daily look is off.
+  - The UI: the gate (3 tests), the card and the notice (6 more in `updates.test.tsx`).
+  - In a browser, at 1366×768, English and Urdu, light and dark: the screen for a PC
+    ahead of its server fits and keeps its contrast, shows no menu and no sign-in form
+    behind it, and gives the app back when the proxy says the two agree; the notice for a
+    PC behind leads to Settings, which names the server's version.
+- **Not proven here:** two real PCs. The proxy and the API in these tests are the real
+  ones, on one machine; a client PC and a server PC updated in the wrong order by hand is
+  a task for `TESTING.md` (stage 6).
+- Known limits:
+  - The proxy compares versions at its heartbeat (every two seconds) and whenever the
+    link was lost. A server replaced by another version in under two seconds without one
+    failed request in between would be noticed at the next heartbeat, not before.
+  - The hub question asks the hub at that moment. An unreachable hub means no warning.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useSession } from "@/app/session";
+import { useConnection } from "@/app/connection";
 import { updateStatus, type UpdateStatus } from "@/app/updates";
 import { UPDATE_CHANGED } from "@/pages/settings/UpdatesCard";
 
@@ -11,10 +12,16 @@ import { UPDATE_CHANGED } from "@/pages/settings/UpdatesCard";
  * Updates, where the notes, the choices and the details are and where the line about the
  * last update is put away.
  */
+/** A version as people say it: the numbers, without a build's label. */
+function plain(version: string): string {
+  return /^v?(\d+\.\d+\.\d+)/.exec(version.trim())?.[1] ?? version;
+}
+
 export function UpdateNotice() {
   const { t } = useI18n();
   const { can } = useSession();
   const may = can("updates.manage");
+  const outbox = useConnection()?.outbox ?? null;
   const [status, setStatus] = useState<UpdateStatus | null>(null);
 
   useEffect(() => {
@@ -35,14 +42,31 @@ export function UpdateNotice() {
     };
   }, []);
 
-  if (!status) return null;
-  const { outcome, offer, missed, plan } = status;
+  // A client PC that is behind its school server: its own proxy knows, with or without
+  // the desktop shell and with or without the internet.
+  const behind =
+    outbox?.order === "client_older" && outbox.server_version
+      ? { server: plain(outbox.server_version), client: plain(outbox.program ?? "") }
+      : null;
+  const { outcome, offer, missed, plan } = status ?? {
+    outcome: null,
+    offer: null,
+    missed: null,
+    plan: null,
+  };
 
   let text: string | null = null;
   let link = t("updates.notice.details");
   let to = "/settings#updates";
   let tone = "bg-selection";
-  if (outcome && outcome.result !== "done") {
+  if (behind && !(outcome && outcome.result !== "done") && !plan) {
+    // The server's version is this PC's update: found already, its notes and the choices
+    // are one click away; not found yet, Settings → Updates is where to look for it.
+    text = t(may ? "updates.behind.notice" : "updates.behind.noticeOther", behind);
+    link = t("updates.behind.open");
+    to = offer ? "/settings?update=1#updates" : "/settings#updates";
+    tone = "bg-warning-bg";
+  } else if (outcome && outcome.result !== "done") {
     text = t(may ? "updates.notice.failed" : "updates.notice.failedOther", {
       to: outcome.to ?? "",
     });

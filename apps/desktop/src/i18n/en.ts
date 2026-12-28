@@ -270,6 +270,27 @@ export const en = {
     "Madrasa {version} is available. The principal or an administrator can install it.",
   "updates.notice.failedOther":
     "Madrasa was not updated to version {to}. The school's records are as they were. Tell the principal or an administrator.",
+  "updates.server": "School server's version",
+  "updates.server.unknown": "Not reached yet",
+  "updates.behind.card":
+    "This PC is behind the school server. Choose Check now to get version {server}, or install it from a file.",
+  "updates.behind.notice":
+    "The school server runs Madrasa {server}; this PC still runs {client}. Update this PC.",
+  "updates.behind.noticeOther":
+    "The school server runs Madrasa {server}; this PC still runs {client}. Ask the principal or an administrator to update this PC.",
+  "updates.behind.open": "Update this PC",
+  "updates.ahead.title": "This PC is newer than the school server",
+  "updates.ahead.versions":
+    "This PC runs Madrasa {client}. The school server runs Madrasa {server}.",
+  "updates.ahead.why":
+    "A PC must never run a newer Madrasa than the school server. Until the two agree, this PC sends nothing to the server and cannot be used.",
+  "updates.ahead.do":
+    "What to do: on the school server, open Madrasa, go to Settings → Updates and install version {client}. This PC starts working again by itself a few seconds later.",
+  "updates.ahead.waiting":
+    "Changes made on this PC earlier and still waiting to be sent: {count}. They are kept, and sent once the two agree.",
+  "updates.ahead.checking": "Madrasa looks again every few seconds.",
+  "updates.hub.older":
+    "Head office first: {name} runs Madrasa {hub}. A hub does not take records from a school that runs a newer version than it does, so if you install {version} now, this school's records stop reaching head office until the hub is updated. Ask head office to update the hub, then install.",
   "setup.title": "Set up Madrasa",
   "setup.intro":
     "Welcome. A few details are needed before the first login. Everything can be changed later in Settings.",
