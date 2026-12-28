@@ -19,6 +19,7 @@ pub mod state;
 pub mod store;
 pub mod tenants;
 pub mod throttle;
+pub mod update;
 
 pub use config::Config;
 pub use error::{HubError, HubResult};
@@ -83,6 +84,7 @@ pub fn router(state: HubState) -> Router {
         .merge(routes::parents::router())
         .merge(routes::parent_data::router())
         .merge(routes::sync::router())
+        .merge(routes::system::router())
         .fallback(no_such_api)
         // Too many tries at a login, a join code or an access code: refused for a while.
         .layer(axum::middleware::from_fn_with_state(

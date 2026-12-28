@@ -30,6 +30,8 @@ pub struct HubState {
     pub public_url: Option<String>,
     /// Folder of the built web console, when there is one.
     pub console_dir: Option<std::path::PathBuf>,
+    /// What the hub knows about newer published hubs (update.rs).
+    pub updates: crate::update::Watch,
     /// SHA-256 of the one-time setup token while first-run setup is still open.
     setup_token_hash: Arc<RwLock<Option<String>>>,
 }
@@ -64,6 +66,7 @@ impl HubState {
                 version: VERSION,
                 public_url: config.public_url.clone(),
                 console_dir: config.console_dir.clone(),
+                updates: crate::update::Watch::new(config.update_check),
                 setup_token_hash: Arc::new(RwLock::new(hash)),
             },
             generated,

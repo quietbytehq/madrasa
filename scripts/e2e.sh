@@ -107,6 +107,7 @@ NEXUS_DATABASE_URL=$(db_url e2e_hub) "$bin/madrasa-nexus" demo-network --yes >"$
 code=$(grep -E "^ +[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4} +DEMO North Campus" "$work/codes.txt" | head -1 | awk '{print $1}')
 NEXUS_DATABASE_URL=$(db_url e2e_hub) NEXUS_BIND=127.0.0.1:47880 NEXUS_PUBLIC_URL="$HUB" \
   NEXUS_SETUP_TOKEN=e2e-setup-token NEXUS_CONSOLE_DIR="$root/apps/desktop/dist-console" RUST_LOG=warn \
+  NEXUS_UPDATE_CHECK=off \
   "$bin/madrasa-nexus" >"$work/hub.log" 2>&1 &
 pids+=($!)
 wait_for "$HUB/api/nexus/v1/health"

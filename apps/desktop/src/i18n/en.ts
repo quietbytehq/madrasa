@@ -2539,6 +2539,39 @@ export const en = {
   "hub.activity.newer": "Newer",
   "hub.activity.older": "Older",
 
+  // The hub's own version (ADR 0015 §7)
+  "hub.nav.version": "Hub version",
+  "hub.version.about":
+    "Which version of Madrasa Nexus this hub runs, and whether a newer one is published. Nothing is installed from here: a hub is updated by whoever looks after its server.",
+  "hub.version.running": "This hub runs",
+  "hub.version.looked": "Last looked for a newer version",
+  "hub.version.never": "Not yet",
+  "hub.version.check": "Check now",
+  "hub.version.newest": "This hub runs the newest published version.",
+  "hub.version.off":
+    "This hub is set not to look for new versions (NEXUS_UPDATE_CHECK=off). New versions are listed here:",
+  "hub.version.releases": "Madrasa releases on GitHub",
+  "hub.version.newer.title": "Madrasa Nexus {version} is published",
+  "hub.version.newer.published": "Published {date}",
+  "hub.version.notes": "What is new",
+  "hub.version.noNotes": "This release has no notes.",
+  "hub.version.page": "Open the release page",
+  "hub.version.how": "How to update this hub",
+  "hub.version.how.about":
+    "These lines are typed on the server that runs the hub, by the person who looks after it. The console changes nothing.",
+  "hub.version.step.backup": "Make a backup of the hub's database first.",
+  "hub.version.step.pull": "Fetch the new image:",
+  "hub.version.step.compose":
+    "With Docker Compose: put this line in the .env file beside docker-compose.yml, then start the hub again.",
+  "hub.version.step.cloud":
+    "On Azure or Google Cloud: deploy again with this image, as the hub's guide (docs/nexus/deploy.md) describes.",
+  "hub.version.step.after":
+    "When it starts, the new hub brings its own records and each school's up to its version. Update the hub before the schools.",
+  "hub.version.copy": "Copy",
+  "hub.version.copied": "Copied.",
+  "hub.version.notice": "Madrasa Nexus {version} is published. This hub runs {current}.",
+  "hub.version.notice.open": "How to update",
+
   // Parent app, the school's side (docs/spec.md §17)
   "nav.parentApp": "Parent app",
   "pa.title": "Parent app",

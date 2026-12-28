@@ -26,6 +26,8 @@ pub fn config(url: &str, setup_token: Option<&str>) -> Config {
         setup_token: setup_token.map(str::to_string),
         console_dir: None,
         trusted_proxies: 0,
+        // No test goes out to the internet; those about new versions name their own list.
+        update_check: false,
     }
 }
 
