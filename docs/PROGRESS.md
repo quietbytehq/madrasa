@@ -3434,6 +3434,26 @@ Built, and covered by automated tests that pass here and in CI:
   happen after this is merged, so its result is not written here. Until someone has seen
   its *Preflight* say that the key matches, the first item under "Not proven" above stands.
 
+### 2026-12-30 — The key in the secret is not the pair of the committed one; the check now says which is which
+
+- Seen: the Release workflow was run by hand on `main` twice with the owner's secrets
+  (2026-12-28, run 52349503801; 2026-12-30, run 52788505208). Both times *Preflight*
+  stopped at "The update key": **the private key in the secret is not the pair of the
+  public key in `tauri.conf.json`**. The password opens the key (a signature was made);
+  the signature does not verify under the committed public key. Nothing was built, signed
+  or published either time, which is what the check is for.
+- Not known from here: which half is the wrong one. Only the owner can see the key files.
+- Done: `scripts/check-update-key.sh` now names each half by its **key ID** when they do
+  not match, and the shared ID when they do. A key ID is public (it is in every signature
+  and every public key); the secret's is read from the signature it has just made, never
+  from the key. `docs/RELEASING.md` says how to find the ID of a key file.
+- Tested: the release scripts' test (`MADRASA_TEST_RELEASE_SCRIPTS=1`) now also gives the
+  script the private half of one throwaway key and the public half of another: it must
+  stop, name both IDs, and print neither the private key nor the password. By hand: a
+  throwaway private key against the committed public key gives the same failure as the
+  Release runs, now with the two IDs.
+- Still not proven: the Release workflow signing with the owner's real key.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

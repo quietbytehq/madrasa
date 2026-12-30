@@ -685,7 +685,7 @@ pub(crate) mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
     }
 
-    fn run(program: &str, args: &[&str], envs: &[(&str, &str)]) -> String {
+    fn run_any(program: &str, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
         let mut command = if cfg!(windows) && program == "pnpm" {
             let mut c = std::process::Command::new("cmd");
             c.args(["/C", "pnpm"]);
@@ -693,12 +693,16 @@ pub(crate) mod tests {
         } else {
             std::process::Command::new(program)
         };
-        let output = command
+        command
             .args(args)
             .envs(envs.iter().copied())
             .current_dir(repository())
             .output()
-            .unwrap_or_else(|e| panic!("{program} could not be run: {e}"));
+            .unwrap_or_else(|e| panic!("{program} could not be run: {e}"))
+    }
+
+    fn run(program: &str, args: &[&str], envs: &[(&str, &str)]) -> String {
+        let output = run_any(program, args, envs);
         assert!(
             output.status.success(),
             "{program} {args:?} failed:\n{}\n{}",
@@ -706,6 +710,20 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// The key ID of a public key as `tauri signer generate` writes it, printed the way
+    /// minisign prints it.
+    fn key_id(public: &str) -> String {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::STANDARD;
+        let text = String::from_utf8(engine.decode(public.trim()).unwrap()).unwrap();
+        let key = engine.decode(text.lines().nth(1).unwrap().trim()).unwrap();
+        key[2..10]
+            .iter()
+            .rev()
+            .map(|b| format!("{b:02X}"))
+            .collect()
     }
 
     /// The whole chain a release goes through, with a key made here and thrown away: the
@@ -752,9 +770,73 @@ pub(crate) mod tests {
             ("UPDATE_PUBLIC_KEY", public),
         ];
 
-        // The two halves are a pair, and the script says so.
-        let said = run("bash", &["scripts/check-update-key.sh"], &secrets);
-        assert_eq!(said.trim(), "signing=on");
+        // The two halves are a pair, and the script says so, with the ID they share.
+        let said = run_any("bash", &["scripts/check-update-key.sh"], &secrets);
+        assert!(said.status.success());
+        assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "signing=on");
+        let id = key_id(public);
+        assert_eq!(id.len(), 16, "a key ID is eight bytes: {id}");
+        let words = String::from_utf8_lossy(&said.stderr).into_owned();
+        assert!(
+            words.contains(&format!("Key ID of both halves: {id}")),
+            "{words}"
+        );
+
+        // The private half of one key and the public half of another: the script stops,
+        // and names both keys by their IDs so the owner can tell which file is where.
+        // Nothing of the private key or its password is in what it says.
+        let other_path = dir.join("another.key");
+        run(
+            "pnpm",
+            &[
+                "--dir",
+                "apps/desktop",
+                "exec",
+                "tauri",
+                "signer",
+                "generate",
+                "--ci",
+                "-p",
+                "made-for-one-test",
+                "-w",
+                other_path.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let other_public = std::fs::read_to_string(dir.join("another.key.pub")).unwrap();
+        let other_public = other_public.trim();
+        let other_id = key_id(other_public);
+        assert_ne!(id, other_id);
+        let mismatched = [
+            ("TAURI_SIGNING_PRIVATE_KEY", private.as_str()),
+            ("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "made-for-one-test"),
+            ("UPDATE_PUBLIC_KEY", other_public),
+        ];
+        let said = run_any("bash", &["scripts/check-update-key.sh"], &mismatched);
+        assert!(!said.status.success(), "a mismatched pair was accepted");
+        assert!(!String::from_utf8_lossy(&said.stdout).contains("signing=on"));
+        let words = String::from_utf8_lossy(&said.stderr).into_owned();
+        assert!(words.contains("NOT the pair"), "{words}");
+        assert!(
+            words.contains(&format!(
+                "Key ID of the public key in tauri.conf.json: {other_id}"
+            )),
+            "{words}"
+        );
+        assert!(
+            words.contains(&format!(
+                "Key ID of the key in the secret (from a signature it just made): {id}"
+            )),
+            "{words}"
+        );
+        assert!(
+            !words.contains(private.trim()),
+            "the private key was printed"
+        );
+        assert!(
+            !words.contains("made-for-one-test"),
+            "the password was printed"
+        );
 
         // Three packages of a version newer than any, one per kind of install.
         let packages = [

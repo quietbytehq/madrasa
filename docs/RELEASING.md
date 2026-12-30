@@ -148,6 +148,26 @@ UPDATE_PUBLIC_KEY="$(cat "$HOME/madrasa-update.key.pub")" \
 scripts/check-update-key.sh
 ```
 
+When the two halves are not a pair, the check names each by its **key ID**: sixteen
+letters and digits that minisign writes into every public key and every signature so that
+keys can be told apart. A key ID is public and gives nothing of the key away; the check
+reads the secret's ID from a signature that key has just made, never from the key.
+
+```
+Key ID of the public key in tauri.conf.json: 353745865B3A2B4C
+Key ID of the key in the secret (from a signature it just made): ...
+```
+
+To see which of your key files has which ID, look at the first line inside its `.pub`
+file (the private key is in the file beside it, without `.pub`):
+
+```bash
+base64 -d "$HOME/madrasa-update.key.pub" | head -1
+```
+
+Then either put the private key of the committed ID into the secret, or commit the public
+key whose ID the secret has. When the halves match, the check says the ID they share.
+
 What the workflow does with the key:
 
 - *Preflight* stops the release, before anything is built, when the private key in the
