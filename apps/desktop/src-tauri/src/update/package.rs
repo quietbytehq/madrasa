@@ -381,21 +381,41 @@ pub(crate) mod tests {
         bytes
     }
 
+    /// A new folder for one test. Its name must not depend on the clock alone: many tests
+    /// ask for theirs under the same `name` at the same moment.
     pub(crate) fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "madrasa-update-{name}-{}-{}",
             std::process::id(),
-            uuid_like()
+            uuid::Uuid::now_v7().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    fn uuid_like() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+    /// Tests run side by side, and each needs a folder nobody else writes in. (Named by
+    /// the clock alone, two tests that started within one tick of it shared a folder:
+    /// on Windows one test then found the program another had "installed".)
+    #[test]
+    fn every_test_gets_a_folder_of_its_own() {
+        let made: Vec<PathBuf> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| (0..400).map(|_| folder("same")).collect::<Vec<_>>()))
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        let distinct: std::collections::HashSet<&PathBuf> = made.iter().collect();
+        for dir in &distinct {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert_eq!(
+            distinct.len(),
+            made.len(),
+            "two tests were given one folder"
+        );
     }
 
     #[test]

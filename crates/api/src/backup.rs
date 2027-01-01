@@ -393,9 +393,10 @@ impl Check {
     }
 }
 
-/// Runs on a thread of its own: the check holds a whole copy of the school's records and a
-/// second database connection for as long as a restore takes, and must not sit on the
-/// threads that answer requests. `state` is the background's (`AppState::for_background`).
+/// Runs on a thread of its own: the check holds the backup's records (compressed) and a
+/// database connection of its own for as long as a test restore takes, and must not sit
+/// on the threads that answer requests. `state` is the background's
+/// (`AppState::for_background`).
 async fn check_and_record(
     state: AppState,
     actor: Actor,
@@ -432,18 +433,19 @@ async fn check_and_record_inner(
 ///
 /// 1. the file on the disk is, byte for byte, what was written (a failing USB stick or a
 ///    full disk shows here);
-/// 2. the records in it restore into an empty database of their own, and every table then
-///    holds the number of records it held when the backup was made.
+/// 2. the records in it load into temporary copies of the school's tables, under every
+///    rule those tables have, and every table then holds the number of records it held
+///    when the backup was made (`madrasa_db::backup::test_restore`, ADR 0016).
 ///
 /// The second step works on the records as they were sealed, not on the sealed file: only
 /// the backup password or the recovery key opens that, and neither is kept on this
 /// computer. What is proven is that the contents are complete and restorable; that the
 /// password opens the file is proven only by a restore.
 ///
-/// Nobody waits for a check, and it is the heaviest thing a school's server does. So it is
-/// the least urgent of the long jobs (ADR 0014): one check at a time, never while a backup
-/// or an "Export everything" runs, in pieces with a rest after each. A backup that has been
-/// overtaken by a newer one before its turn came is not checked: the newer one is.
+/// Nobody waits for a check. So it is the least urgent of the long jobs (ADR 0014): one
+/// check at a time, never while a backup or an "Export everything" runs, in pieces with a
+/// rest after each. A backup that has been overtaken by a newer one before its turn came
+/// is not checked: the newer one is.
 async fn check(state: &AppState, school_id: Uuid, run_id: Uuid, made: Made) -> Check {
     let _one = state.background.one_check().await;
     // With the turn in hand no backup is being made: what is newest now stays newest, and
@@ -500,7 +502,7 @@ async fn verify_in_turn(
     counts: std::collections::BTreeMap<String, i64>,
     turn: &mut Turn,
 ) -> Check {
-    match restore_into_scratch(state, dump, turn).await {
+    match test_restore(state, dump, turn).await {
         Ok(found) => {
             let wrong: Vec<String> = counts
                 .iter()
@@ -511,132 +513,121 @@ async fn verify_in_turn(
                 .collect();
             if wrong.is_empty() {
                 Check::Verified(format!(
-                    "Restored into a temporary database and counted: all {} records are there.",
+                    "Restored into a temporary copy and counted: all {} records are there.",
                     counts.values().sum::<i64>()
                 ))
             } else {
                 Check::Failed(format!(
-                    "Restored into a temporary database, but some records are missing ({}). Do not rely on this backup; back up again.",
+                    "Restored into a temporary copy, but some records are missing ({}). Do not rely on this backup; back up again.",
                     wrong.join(", ")
                 ))
             }
         }
-        Err(Scratch::NotAllowed(e)) => Check::Skipped(format!(
-            "The file was read back and is intact. It could not be test-restored: the database account may not create a temporary database ({e})."
+        Err(Trial::NotAllowed(e)) => Check::Skipped(format!(
+            "The file was read back and is intact. It could not be test-restored: the database account may not make temporary tables ({e})."
         )),
-        Err(Scratch::Failed(e)) => Check::Failed(format!(
-            "The backup could not be restored into a temporary database ({e}). Do not rely on it; back up again."
+        Err(Trial::Failed(e)) => Check::Failed(format!(
+            "The backup could not be restored into a temporary copy ({e}). Do not rely on it; back up again."
         )),
     }
 }
 
-enum Scratch {
-    /// This database account cannot create databases (a school on its own PostgreSQL).
+enum Trial {
+    /// This database account may not make temporary tables (a school on its own
+    /// PostgreSQL, with that right taken away).
     NotAllowed(String),
     Failed(String),
 }
 
-/// What the temporary database's connection is told first. PostgreSQL has no priority to
-/// give a connection; these are the settings that keep a test restore out of the way of
-/// the school's own work:
+/// What the test restore's connection is told first. PostgreSQL has no priority to give a
+/// connection; these are the settings that keep a test restore out of the way of the
+/// school's own work:
 ///
-/// - nothing it commits waits for the disk (and makes no other commit wait with it): the
-///   temporary database is thrown away, and losing it in a power cut loses nothing;
-/// - no helper processes: it never uses more than one processor.
+/// - nothing it commits waits for the disk (and makes no other commit wait with it): all
+///   it ever commits is the making of its temporary tables;
+/// - no helper processes: it never uses more than one processor;
+/// - memory of its own for the temporary tables, so that what it holds of them at a time
+///   (`madrasa_db::backup::test_restore`) need not be written to a file at all. It is
+///   taken as it is needed and given back when the connection closes.
 const OUT_OF_THE_WAY: &str = "SET synchronous_commit = off; \
      SET max_parallel_workers_per_gather = 0; \
-     SET max_parallel_maintenance_workers = 0";
+     SET max_parallel_maintenance_workers = 0; \
+     SET temp_buffers = '32MB'";
 
-/// Restore a compressed dump into a new, empty database next to the school's, count what
-/// arrived, and remove the database again whatever happened.
+/// Load a compressed dump into temporary copies of the school's tables, on a connection
+/// of its own, and count what arrived (`madrasa_db::backup::test_restore`, ADR 0016).
+/// Nothing of the school's records is changed and next to nothing is written to the disk.
 ///
 /// Holds the turn while it works and gives way after every piece (`Turn::give_way`): a
-/// megabyte of records, the making of the tables, the counting. Its connection to the
-/// school's own database (to make and remove the temporary one) is a background connection
-/// and is given back in between.
-async fn restore_into_scratch(
+/// megabyte of records, the making of the copies.
+async fn test_restore(
     state: &AppState,
     dump: Vec<u8>,
     turn: &mut Turn,
-) -> Result<std::collections::BTreeMap<String, i64>, Scratch> {
+) -> Result<std::collections::BTreeMap<String, i64>, Trial> {
     use sqlx::ConnectOptions;
-    fn failed(e: sqlx::Error) -> Scratch {
-        Scratch::Failed(e.to_string())
+    fn failed(e: sqlx::Error) -> Trial {
+        Trial::Failed(e.to_string())
     }
-    let (name, quoted) = {
-        let mut admin = state.pool.acquire().await.map_err(failed)?;
-        // Named after this database, so two schools on one server never touch each other's.
-        let home: String = sqlx::query_scalar("SELECT current_database()::text")
-            .fetch_one(&mut *admin)
-            .await
-            .map_err(failed)?;
-        let prefix = format!("{}_check_", home.chars().take(40).collect::<String>());
-        // One left behind by a check that was cut short (power cut, forced stop). Never a
-        // running one: there is one check at a time (`Background::one_check`).
-        let old: Vec<String> =
-            sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname LIKE $1")
-                .bind(format!("{}%", prefix.replace('_', "\\_")))
-                .fetch_all(&mut *admin)
-                .await
-                .map_err(failed)?;
-        for name in old {
-            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-                name.replace('"', "\"\"")
-            )))
-            .execute(&mut *admin)
-            .await;
-        }
-        let name = format!("{prefix}{}", Uuid::now_v7().simple());
-        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {quoted}")))
-            .execute(&mut *admin)
-            .await
-            .map_err(
-                |e| match e.as_database_error().and_then(|d| d.code()).as_deref() {
-                    Some("42501") => Scratch::NotAllowed(e.to_string()),
-                    _ => Scratch::Failed(e.to_string()),
-                },
-            )?;
-        (name, quoted)
-    };
+    remove_old_check_databases(state).await;
+    turn.give_way().await;
     let options = (*state.pool.connect_options())
         .clone()
-        .database(&name)
         .application_name("madrasa backup check");
-    let result = async {
-        turn.give_way().await;
-        let mut c = options.connect().await.map_err(failed)?;
+    let mut c = options.connect().await.map_err(failed)?;
+    let found = async {
         sqlx::raw_sql(OUT_OF_THE_WAY)
             .execute(&mut c)
             .await
             .map_err(failed)?;
-        madrasa_db::MIGRATOR
-            .run(&mut c)
+        repo::test_restore(&mut c, archive::decompressor(&dump), turn)
             .await
-            .map_err(|e| Scratch::Failed(e.to_string()))?;
-        turn.give_way().await;
-        let mut tx = sqlx::Connection::begin(&mut c).await.map_err(failed)?;
-        repo::restore_paced(&mut tx, archive::decompressor(&dump), turn)
-            .await
-            .map_err(|e| Scratch::Failed(e.to_string()))?;
-        tx.commit().await.map_err(failed)?;
-        turn.give_way().await;
-        let counts = repo::table_counts(&mut c)
-            .await
-            .map_err(|e| Scratch::Failed(e.to_string()))?;
-        let _ = c.close().await;
-        Ok(counts)
+            .map_err(|e| match &e {
+                madrasa_db::DbError::Sqlx(sql)
+                    if sql.as_database_error().and_then(|d| d.code()).as_deref()
+                        == Some("42501") =>
+                {
+                    Trial::NotAllowed(e.to_string())
+                }
+                _ => Trial::Failed(e.to_string()),
+            })
     }
     .await;
-    if let Ok(mut admin) = state.pool.acquire().await {
+    // The temporary tables go with the connection, whatever happened.
+    let _ = c.close().await;
+    found
+}
+
+/// Until 0.6.2 a backup was test-restored into a database of its own
+/// (`<database>_check_<id>`), removed at the end. One that a power cut or a forced stop
+/// left behind is removed here; none is made any more. Never a running one: there is one
+/// check at a time (`Background::one_check`).
+async fn remove_old_check_databases(state: &AppState) {
+    let Ok(mut admin) = state.pool.acquire().await else {
+        return;
+    };
+    // Named after this database, so two schools on one server never touch each other's.
+    let Ok(home) = sqlx::query_scalar::<_, String>("SELECT current_database()::text")
+        .fetch_one(&mut *admin)
+        .await
+    else {
+        return;
+    };
+    let prefix = format!("{}_check_", home.chars().take(40).collect::<String>());
+    let old: Vec<String> =
+        sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname LIKE $1")
+            .bind(format!("{}%", prefix.replace('_', "\\_")))
+            .fetch_all(&mut *admin)
+            .await
+            .unwrap_or_default();
+    for name in old {
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"
+            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+            name.replace('"', "\"\"")
         )))
         .execute(&mut *admin)
         .await;
     }
-    result
 }
 
 async fn produce(

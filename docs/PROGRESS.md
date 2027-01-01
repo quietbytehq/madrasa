@@ -3454,6 +3454,185 @@ Built, and covered by automated tests that pass here and in CI:
   Release runs, now with the two IDs.
 - Still not proven: the Release workflow signing with the owner's real key.
 
+### 2026-12-30 — The Release workflow signs with the owner's key
+- The owner replaced both secrets with the key whose ID is `353745865B3A2B4C`, the one
+  `tauri.conf.json` carries. The Release workflow, run by hand (no tag, run 52817275033),
+  passed in every job. Preflight: "The signing key matches the public key built into the
+  app. Key ID of both halves: 353745865B3A2B4C". The three desktop packages were signed
+  as 0.6.2 and `latest.json` was made. No release and no tag were made.
+- Not proven: an update installed on a school's PC from a published release (there is no
+  published release this build could update to yet; TESTING.md says how to try it).
+
+### 2027-01-01 — The third 24-hour run: nothing failed, but people waited; a backup is now checked without writing the school to the disk a second time (v0.7.0)
+
+**The owner's third 24-hour long-run test** (v0.6.2): 0 failed requests, for the first
+time. But 1,180 answers took over 2 s while every machine was up, 186 of them signing in
+or out, the slowest 29.6 s (`GET /fees/vouchers`). Most often slow: `/auth/login`,
+`/fees/vouchers`, `/attendance/sheet`, `/students`, `/dashboard`.
+
+The version is 0.7.0 (`scripts/set-version.sh 0.7.0`); **no tag was made**. No migration.
+The decision record is ADR 0016; the spec is §19.1 and §19.2.
+
+**What was found** (measured here; the machine of the 24-hour run could not be examined):
+
+- On this machine as it is (4 processors, a disk on which a sync costs next to nothing)
+  nothing is slow: a release build of v0.6.2 on a school aged by 720,000 steps of the
+  long-run test (271,000 audit lines, 80,000 sessions, 169 MB), 24 minutes, 20,950
+  requests: only the exports themselves over 2 s. Held to two processors: the same.
+- With PostgreSQL's disk writes limited to 40 MB/s and 120 writes a second (about an
+  ordinary hard disk) the 24-hour run's pattern is there in 16 minutes: 26 answers over
+  2 s, 9 of them signing in or out, the slowest 4.2 s, **all of them while a backup was
+  being checked**, none while it was written or an export was built. Limited twice as
+  hard: 17 of 509 sign-ins over 1 s, the slowest 8.2 s; saving attendance up to 7 s.
+- Why: the check restored the backup into a database of its own. For a school of 169 MB
+  each check put about 225 MB into PostgreSQL's write-ahead log, synced every index its
+  migrations built, and ended with a checkpoint that is not spread out (dropping a
+  database forces one). A sign-in and every save must have their own few bytes of that
+  log on the disk before they are answered, and they queued behind the check
+  (`LWLock:WALWrite` behind `IO:WALSync` in PostgreSQL's list of what each connection
+  waits for). What the check writes grows with the audit log and the sessions, which only
+  grow: that fits a run that gets slower over a day. ADR 0014 (v0.6.2) had moved the long
+  jobs off the threads and connections of the requests, which is why nothing failed any
+  more; it could not take them off the disk.
+- Tried first and thrown away: keeping the check's database and making its tables
+  unlogged. Worse (sign-ins up to 16 s).
+- The listed routes that only read (`/fees/vouchers`, `/students`, `/dashboard`) were
+  not slow here beyond 2 s. A reading for the 29.6 s, not a measurement: on a slower disk
+  the saves that wait hold the eight database connections the requests share, and the
+  lists wait for a connection.
+
+**Done:**
+
+- *The check* (`madrasa_db::backup::test_restore`, ADR 0016): the backup is loaded into
+  temporary copies of the school's tables (`CREATE TEMPORARY TABLE … (LIKE …
+  INCLUDING ALL)`, the foreign keys made again between the copies) on a connection of its
+  own, counted table by table, and thrown away. PostgreSQL does not log temporary tables,
+  does not sync them and leaves them out of checkpoints. Tables that nothing refers to
+  (audit log, sessions, attendance entries, marks) are counted and emptied every 4 MB.
+  Every statement that writes names `pg_temp.<table>`; the school's own tables cannot be
+  touched. The copies are made in one short transaction that is committed before the
+  loading, so a restore never waits behind a check. The account needs the right to make
+  temporary tables, no longer the right to create databases. A database left behind by a
+  check of 0.6.2 or earlier is removed by the next check.
+- *What the check no longer proves* (ADR 0016): the primary key of a table nothing refers
+  to is checked within each 4 MB, not across the table; the migrations are not run from
+  empty on every check (CI and the upgrade test do that).
+- *Wording*: "restored into a temporary database" is now "restored into a temporary
+  copy" on the Backup page (English and Urdu: عارضی نقل), in the user guides, the manual's
+  text, TESTING.md and the Urdu glossary. "The check needs free disk space about the size
+  of the database" is gone from the guides and the manual. The manual's PDFs and
+  screenshots were not made again (the Backup page's line changes by two words).
+- *The long-run test judges waiting* (`scripts/load/soak.mjs`): it **fails** when, while
+  every machine involved is up, a sign-in or sign-out takes over 2 s, a screen over 2 s,
+  or a typeset document (a voucher PDF) over 10 s. "Back up now" and "Export everything"
+  themselves are not judged. It reports the sign-ins (half within, 99 in 100 within, the
+  slowest, how many over 1 s), lists the slowest answers that broke a limit with the long
+  job going on at that moment (`backup`, `export`, `check`), and writes every answer over
+  half a second to `slow.csv`. An answer measured across a moment when the test itself
+  stood still (its own timer more than half a second late) is left out and counted
+  apart. New settings: `SOAK_SIGNIN_LIMIT_MS`, `SOAK_SCREEN_LIMIT_MS`,
+  `SOAK_DOCUMENT_LIMIT_MS`, `SOAK_EXISTING=1` (run again on the school an earlier run
+  left in `SOAK_DATABASE_URL`), `SOAK_RUST_LOG`. CI keeps `slow.csv` with the other
+  results of both its runs (6 minutes with restarts, 30 minutes without).
+- *Development builds* hash passwords with the optimizer on (`[profile.dev.package.argon2]`
+  and `blake2`): CI judges sign-in times on a development build, where an unoptimized
+  hash alone took about half a second.
+
+**Measured with the new check** (release build, the aged school, outside PostgreSQL 16):
+
+| Disk, processors, minutes | Build | Sign-ins: 99 in 100 within / slowest / over 1 s | Over 2 s, not counting the backups and exports themselves |
+| --- | --- | --- | --- |
+| 40 MB/s and 120 writes/s, 4, 16 | v0.6.2 | not measured by that run | 15 (9 signing in or out, 6 saving attendance), slowest 4.2 s |
+| 40 MB/s and 120 writes/s, 4, 16 | new | 0.13 s / 0.46 s / 0 of 785 | 0 |
+| fast, 2, 12 | v0.6.2 | 0.18 s / 0.48 s / 0 of 508 | 0 |
+| fast, 2, 12 | new | 0.07 s / 0.11 s / 0 of 550 | 0 |
+| 40 MB/s and 120 writes/s, 2, 12 | new | 0.14 s / 0.21 s / 0 of 546 | 0 |
+| 20 MB/s and 60 writes/s, 2, 12 | v0.6.2 | 3.1 s / 8.2 s / 17 of 509 | 33 (12 signing in or out, 21 saving attendance), slowest 8.2 s |
+| 20 MB/s and 60 writes/s, 2, 12 | new | 0.29 s / 0.41 s / 0 of 596 | 0 |
+
+In every run with the new check each backup's check was `verified`, 10 to 22 s after its
+file was written. The big school of the load test (5,040 students, 4.2 million records,
+1.2 GB; fast disk, nobody else at work): old check 91 s and 2,162 MB of write-ahead log;
+new check 127 s, 17 MB of log, 178 MB in temporary files at its peak.
+
+**Tested** (all of it run here, on the final code unless said otherwise):
+
+- `crates/db/tests/backup.rs`, new `a_test_restore_counts_every_row_and_changes_nothing`:
+  a dump with 40,000 audit lines (12 MB, with line breaks, tabs and backslashes inside
+  values) is counted right; the connection holds no lock on the school's tables while it
+  loads; nothing temporary is left; every table's count, a hash of the audit log and the
+  number of tables and indexes are the same before and after; a second check on the same
+  connection works; a file of rubbish, half a file and a file cut 12 bytes short are
+  refused; a row whose parent is missing is refused (23503) and so is a key twice (23505).
+- `crates/api/tests/check_writes_little.rs`, new: the check of a backup of 120,000 audit
+  lines (40 MB) may add 24 MB to the write-ahead log; it adds 4.6 to 6.2 MB. Run against
+  the old check: 87.9 MB, fails.
+- `crates/api/tests/backup.rs`: a check removes a `…_check_…` database an old version
+  left, leaves no connection and no table of its own, and says "Restored into a temporary
+  copy and counted: all N records are there."; a backup that cannot be restored whole
+  still fails its check. `crates/api/tests/background.rs`: a check does nothing while
+  another long job has the turn, and leaves no connection.
+  `crates/api/tests/signin_during_check.rs` (v0.6.2's): 744 sign-ins during a check of
+  19.5 s, the slowest 0.17 s (a quiet sign-in on a development build now takes 0.03 s;
+  it took 0.47 s before the password hash was built optimized).
+- The whole workspace: `cargo test --workspace --exclude madrasa-desktop` and
+  `-p madrasa-desktop --no-default-features` pass; `cargo fmt --check`; clippy (1.101.0,
+  `-D warnings`) on both. Front end: lint, type check, format check, the Backup page's and
+  the translations' tests, then all 322 tests. Lock files in step (`scripts/check-lockfile.sh`).
+- The long-run test as CI runs it (development build, everything on two processors):
+  6 minutes with three restarts, one a power cut: passed, 299 sign-ins, the slowest
+  0.13 s; 30 minutes without a restart: passed, 24,870 requests, 1,354 sign-ins, the
+  slowest 0.15 s, nothing over 2 s but the 11 exports, 4 backups and one voucher PDF
+  (3.1 s, the first of the run), memory +0.2 MB an hour, 11 checks `verified`.
+- The long-run test's judgement itself: on v0.6.2 with the harder disk limit it ends
+  `failed` with "12 sign-ins or sign-outs took over 2.0 s" and "21 screens took over
+  2.0 s" and lists them; on the new build, same conditions, `passed`.
+- Browser tests, desktop (`scripts/e2e.sh --project=desktop`, run while the 30-minute
+  long-run test was using the same machine): 53 passed, 1 failed, and not in anything
+  this change touches: in `12-updates.spec.ts` ("tonight says the hour…") the "what is
+  new" dialog was open again after "Tonight at 11 pm" had been chosen and covered the
+  next button. Run again by itself 15 times, and 15 times squeezed onto one busy
+  processor: passed every time. **Not explained.** A reading, not confirmed: the card
+  opens the dialog whenever the offer changes while the address still says `?update=1`,
+  and the address is cleared a moment later than the choice can be made on a starved
+  machine. Left as it is; if it shows in CI it is to be fixed there, not retried.
+- Not run: the console and parent browser tests (nothing of theirs changed), the load
+  test (`scripts/load-test.sh`; its big school was used by hand for the figures above),
+  the upgrade test (CI runs it), the bundled PostgreSQL (it does not run as root here;
+  CI's two long-run jobs use it).
+
+**CI, first round:** the dependency audit failed, on `pnpm audit --audit-level high`:
+five advisories published since the last merge, four in `ws` (below 8.23.4, through
+jsdom, which the front end's tests use) and one in `js-yaml` (below 4.3.3, through
+eslint). Neither is part of what Madrasa ships. The lock file now names `ws` 8.23.4 and
+`js-yaml` 4.3.3, nothing else changed in it; the audit passes here (five moderate ones
+are left, which it does not fail on), a frozen install works, lint and the 322 tests pass.
+
+**CI, second round:** the Windows tests of the desktop shell failed in one test of the
+in-app updates (`only_someone_who_may_install_updates_can_do_any_of_it`): the program
+file it had made held "the new program", which that test never writes. Cause: the tests'
+shared helper named each test's folder by process and clock, and two tests that asked
+within one tick of the clock (100 ns on Windows) got the same folder; another test's
+install landed in it. Shown here by giving the helper a 100 ns clock: of 3,200 folders
+asked for by 8 threads, 4 to 12 were given twice, three runs out of three. The helper
+now names folders with a UUID; a new test (`every_test_gets_a_folder_of_its_own`) asks
+for 3,200 at once and fails on any shared one. Nothing of the shipped program changed.
+
+**Not proven, and what decides it:**
+
+- **That the waiting is gone on the owner's machine.** The cause was found on a disk made
+  slow on purpose; the slowest answer reproduced was 8.2 s, not 29.6 s, and the lists
+  that only read were never slow here. The next 24-hour run on v0.7.0 decides. It now
+  fails by itself if a sign-in or a screen takes over 2 s, and its `slow.csv` says during
+  which long job each slow answer came; if it fails, that file and `results.md` are what
+  to send.
+- "Sign-in under 1 s": held in every run above with the new check (slowest 0.46 s). The
+  long-run test reports sign-ins over 1 s and fails at 2 s, as asked; on CI's shared
+  machines a limit of 1 s would fail for reasons that are not the server's.
+- A big school on a slow disk during a check: not measured (ADR 0016, Consequences).
+- The backup itself and "Export everything" still read every table while people work.
+  Neither made anyone wait in any run here.
+
 ## Brand identity
 
 The brand sheet (`assets/brand/Madrasa_Brand_Identity_Showcase.png`) applied across the

@@ -295,30 +295,42 @@ async fn a_check_does_nothing_while_another_long_job_has_the_turn() {
     let (_, status) = app.get("/backup/status", &admin).await;
     if status["check"].is_null() {
         // Caught in the middle (the usual case): held up for as long as the turn is kept.
-        let restored_before = app
-            .count("SELECT COALESCE(sum(pg_database_size(oid)), 0)::bigint FROM pg_database WHERE datname LIKE current_database() || '\\_check\\_%'")
-            .await;
+        // What the check's own connection last did, and when: it must not move on.
+        let doing = "SELECT COALESCE(max(query_start::text || ' ' || state_change::text || ' ' || query), 'not connected')
+                     FROM pg_stat_activity
+                     WHERE datname = current_database() AND application_name = 'madrasa backup check'";
+        let before: String = sqlx::query_scalar(doing)
+            .fetch_one(&app.state.pool)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let (_, status) = app.get("/backup/status", &admin).await;
         assert!(
             status["check"].is_null(),
             "the check finished beside another long job: {status}"
         );
-        let restored_after = app
-            .count("SELECT COALESCE(sum(pg_database_size(oid)), 0)::bigint FROM pg_database WHERE datname LIKE current_database() || '\\_check\\_%'")
-            .await;
+        let after: String = sqlx::query_scalar(doing)
+            .fetch_one(&app.state.pool)
+            .await
+            .unwrap();
         assert_eq!(
-            restored_before, restored_after,
+            before, after,
             "the test restore went on beside another long job"
         );
     }
     drop(turn);
     let runs = app.runs_when_all_checked(&admin, 1).await;
     assert_eq!(runs[0]["verify_status"], "verified", "{}", runs[0]);
-    assert_eq!(
-        app.count("SELECT count(*) FROM pg_database WHERE datname LIKE current_database() || '\\_check\\_%'").await,
-        0
-    );
+    // A connection that has just been closed is gone from PostgreSQL's list a moment later.
+    let mut open = 1;
+    for _ in 0..100 {
+        open = app.count("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'madrasa backup check'").await;
+        if open == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(open, 0, "the check's connection was left open");
     app.finish().await;
 }
 

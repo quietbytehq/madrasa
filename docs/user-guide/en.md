@@ -201,12 +201,12 @@ records. Fix them and press **Check again**.
   (and warns once the school is more than two days old and still has none).
 - **Back up now** makes a backup immediately.
 - **Every backup is checked.** After the file is written Madrasa reads it back from the disk
-  and compares it with what it wrote, then restores the backup into a temporary database,
-  counts the records of every table against the school's, and removes the temporary database
-  again. The Backup page then says **Checked after writing: restored into a temporary
-  database and every record counted**. The nightly backup is checked before it counts as
-  done; after **Back up now** the check follows within a minute. The check needs free disk
-  space about the size of the database.
+  and compares it with what it wrote, then restores the backup into a temporary copy of the
+  school's tables, counts the records of every table against the school's, and throws the
+  copy away. The Backup page then says **Checked after writing: restored into a temporary
+  copy and every record counted**. The nightly backup is checked before it counts as done;
+  after **Back up now** the check follows within a minute. The check changes nothing in the
+  school's records, and people can go on working while it runs.
 - **When a backup fails, or does not pass its check, a red notice says so** at the top of the
   dashboard and of the Backup page, for everyone who can see the dashboard: what went wrong,
   the date of the last good backup (nothing entered since then is backed up), and what to do,

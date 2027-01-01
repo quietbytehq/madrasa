@@ -69,9 +69,8 @@ impl Background {
         }
     }
 
-    /// One check of a backup at a time, from its first step to its last: a check clears
-    /// away the temporary databases of checks that were cut short, and must never take a
-    /// running one for such.
+    /// One check of a backup at a time, from its first step to its last: two would only
+    /// take the processor and the memory from each other.
     pub(crate) async fn one_check(&self) -> OwnedMutexGuard<()> {
         self.checks.clone().lock_owned().await
     }

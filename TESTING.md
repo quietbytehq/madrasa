@@ -740,14 +740,17 @@ that are checked, larger schools, wording, keyboard).
 
 95. **The check.** Backup → *Back up now*. The file is written at once ("Backup written
     to …"); below the date a line says *Checking the backup…* and within a minute *Checked
-    after writing: restored into a temporary database and every record counted*. The run
+    after writing: restored into a temporary copy and every record counted*. The run
     history shows **Checked** beside the backup.
 96. **A backup that fails.** Set the backup folder to a USB drive, make one backup, pull the
     drive out and press *Back up now*. A **red notice** at the top of the Backup page, and of
     the dashboard for every user, says the backup failed, why, how old the last good backup
     is and what to do. Plug the drive back and back up again: the notice goes.
-97. **Free space.** The check needs free disk space about the size of the database. Tell us
-    what the notice says if the disk is nearly full.
+97. **Working during the check.** While the line says *Checking the backup…*, sign out and
+    in again on another PC and save an attendance sheet. Neither should make you wait.
+    (Until 0.6.2 the check needed free disk space the size of the database and kept the
+    disk busy; since 0.7.0 it uses temporary copies of the tables, ADR 0016.) Tell us if
+    anything felt slow, and on what kind of PC and disk.
 
 ### Larger schools
 
@@ -1007,8 +1010,20 @@ it needs. They are run by us before a release; a school does not need them.
   of the way (a backup, its check and an export now run one at a time, on their own
   database connections and their own low-priority threads; an export stops when the person
   has left), and a test fails if signing in takes over two seconds while a backup is
-  checked. **It has not been run for 24 hours on v0.6.2 yet.** A half-hour run that watches
-  the server's memory is part of every change (CI).
+  checked.
+  The third 24-hour run, on v0.6.2, had no failed request at all, but people waited: 1,180
+  answers took over 2 s while every machine was up, 186 of them signing in or out, the
+  slowest 29.6 s (a list of fee vouchers). The cause found (on a test machine whose disk
+  was made slow on purpose; the machine of the 24-hour run itself could not be examined):
+  the check of a backup restored it into a database of its own, so every check wrote the
+  whole school to the disk a second time, and every sign-in and save waited for the same
+  disk. v0.7.0 checks a backup in temporary copies of the tables, which are not written
+  through to the disk (ADR 0016), and the long-run test now **fails** when a sign-in, a
+  sign-out or a screen takes over 2 s (a voucher PDF: 10 s) while every machine is up;
+  it also says how many sign-ins took over 1 s. **It has not been run for 24 hours on
+  v0.7.0 yet**: that run decides whether the waiting is gone on a real machine. A
+  half-hour run that watches the server's memory, and now the waiting too, is part of
+  every change (CI).
 - `scripts/upgrade-test.sh`: a school on 0.4.1 is upgraded in place; every record must
   still be there.
 

@@ -255,6 +255,7 @@ jobs:
           path: |
             ${{ runner.temp }}/soak/results.md
             ${{ runner.temp }}/soak/samples.csv
+            ${{ runner.temp }}/soak/slow.csv
             ${{ runner.temp }}/soak/failures.txt
             ${{ runner.temp }}/soak/*.log
           retention-days: 14
@@ -304,6 +305,7 @@ jobs:
           path: |
             ${{ runner.temp }}/soak-memory/results.md
             ${{ runner.temp }}/soak-memory/samples.csv
+            ${{ runner.temp }}/soak-memory/slow.csv
             ${{ runner.temp }}/soak-memory/failures.txt
             ${{ runner.temp }}/soak-memory/*.log
           retention-days: 14

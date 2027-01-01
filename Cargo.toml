@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/quietbytehq/madrasa"
@@ -54,6 +54,15 @@ csv = "1"
 rust_xlsxwriter = "0.104"
 base64 = "0.22"
 hex = "0.4"
+
+# Checking a password is slow work on purpose, and unoptimized it is many times slower
+# again. Every test signs in, and the long-run test in CI judges how long a sign-in takes
+# on a development build: the hashing itself is built optimized there too.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1
