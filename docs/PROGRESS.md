@@ -3608,6 +3608,16 @@ eslint). Neither is part of what Madrasa ships. The lock file now names `ws` 8.2
 `js-yaml` 4.3.3, nothing else changed in it; the audit passes here (five moderate ones
 are left, which it does not fail on), a frozen install works, lint and the 322 tests pass.
 
+**CI, second round:** the Windows tests of the desktop shell failed in one test of the
+in-app updates (`only_someone_who_may_install_updates_can_do_any_of_it`): the program
+file it had made held "the new program", which that test never writes. Cause: the tests'
+shared helper named each test's folder by process and clock, and two tests that asked
+within one tick of the clock (100 ns on Windows) got the same folder; another test's
+install landed in it. Shown here by giving the helper a 100 ns clock: of 3,200 folders
+asked for by 8 threads, 4 to 12 were given twice, three runs out of three. The helper
+now names folders with a UUID; a new test (`every_test_gets_a_folder_of_its_own`) asks
+for 3,200 at once and fails on any shared one. Nothing of the shipped program changed.
+
 **Not proven, and what decides it:**
 
 - **That the waiting is gone on the owner's machine.** The cause was found on a disk made
