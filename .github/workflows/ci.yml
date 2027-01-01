@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -52,7 +52,7 @@ jobs:
       # No dependency cache here: the audit reads the lockfile and installs nothing, and
       # setup-node fails the job when it finds no pnpm store to save. It caches by itself
       # when package.json names a package manager, so this has to be said.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -94,7 +94,7 @@ jobs:
       # The Tauri CLI, for the one test that signs update packages with the release's own
       # scripts and has the app verify them (MADRASA_TEST_RELEASE_SCRIPTS below).
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -148,7 +148,7 @@ jobs:
         with:
           shared-key: e2e
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -231,7 +231,7 @@ jobs:
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -285,7 +285,7 @@ jobs:
         with:
           path: ~/.theseus/postgresql
           key: theseus-postgresql-${{ runner.os }}-${{ hashFiles('.cargo/config.toml') }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -433,7 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -510,7 +510,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
