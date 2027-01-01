@@ -3601,6 +3601,13 @@ new check 127 s, 17 MB of log, 178 MB in temporary files at its peak.
   the upgrade test (CI runs it), the bundled PostgreSQL (it does not run as root here;
   CI's two long-run jobs use it).
 
+**CI, first round:** the dependency audit failed, on `pnpm audit --audit-level high`:
+five advisories published since the last merge, four in `ws` (below 8.23.4, through
+jsdom, which the front end's tests use) and one in `js-yaml` (below 4.3.3, through
+eslint). Neither is part of what Madrasa ships. The lock file now names `ws` 8.23.4 and
+`js-yaml` 4.3.3, nothing else changed in it; the audit passes here (five moderate ones
+are left, which it does not fail on), a frozen install works, lint and the 322 tests pass.
+
 **Not proven, and what decides it:**
 
 - **That the waiting is gone on the owner's machine.** The cause was found on a disk made
