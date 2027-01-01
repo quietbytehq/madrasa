@@ -188,7 +188,7 @@ jobs:
           ls update-signatures
       - name: Upload installers (manual run)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-${{ matrix.os }}
           path: |
@@ -199,7 +199,7 @@ jobs:
           if-no-files-found: error
       - name: Keep the signatures for the manifest
         if: needs.preflight.outputs.signing == 'on'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: update-signatures-${{ matrix.os }}
           path: update-signatures/*.sig
@@ -241,7 +241,7 @@ jobs:
           # All three kinds of install, or none: half a manifest would update half a school.
           jq -e '.platforms | has("windows-x86_64-nsis") and has("linux-x86_64-appimage") and has("linux-x86_64-deb")' latest.json > /dev/null
           jq '.platforms |= map_values(.signature |= (.[0:16] + "…"))' latest.json
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: update-manifest
           path: latest.json
@@ -302,7 +302,7 @@ jobs:
           rm dist-apk/madrasa-parent-unsigned.apk
           mv dist-apk/SIGNING.txt "dist-apk/$APK_NAME-SIGNING.txt"
       - name: Upload the APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-parent-apk
           path: dist-apk/*
@@ -342,7 +342,7 @@ jobs:
       - name: Build both PDFs
         run: scripts/build-manual.sh dist-manual
       - name: Upload the manual
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: madrasa-user-manual
           path: dist-manual/*.pdf
