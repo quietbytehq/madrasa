@@ -16,7 +16,12 @@
 //     more files open at rest at the end than at the start;
 //   - after every stop of the server no database process is left behind (bundled
 //     PostgreSQL only; with an outside database this cannot happen and is not checked);
-//   - nothing is left waiting in a client's queue at the end.
+//   - nothing is left waiting in a client's queue at the end;
+//   - nobody waits: while every machine involved is up, no sign-in or sign-out and no
+//     screen takes longer than 2 s, whatever else the server is doing (a backup, its
+//     check, "Export everything"). The two long jobs themselves are not judged, a
+//     typeset document (a voucher PDF) is given 10 s. Every answer slower than half a
+//     second is written to slow.csv with what the long jobs were doing at that moment.
 //
 // Environment: SOAK_BIN (madrasa-server), SOAK_WORK (folder), SOAK_MINUTES, SOAK_USERS,
 // SOAK_DATABASE_URL (optional: an outside PostgreSQL instead of the bundled one),
@@ -24,7 +29,12 @@
 // watches memory over one unbroken stretch), SOAK_MEMORY_MB_PER_HOUR (fail when the
 // server's memory, after its warm-up, rises faster than this), SOAK_MAX_ALLOCATOR_HEAPS
 // (fail when the server's allocator has made more heaps than this: its arenas are then not
-// capped), SOAK_PORT_BASE (first of the four ports used, default 47912).
+// capped), SOAK_PORT_BASE (first of the four ports used, default 47912),
+// SOAK_SIGNIN_LIMIT_MS, SOAK_SCREEN_LIMIT_MS, SOAK_DOCUMENT_LIMIT_MS (the longest a
+// sign-in or sign-out, a screen and a typeset document may take: 2000, 2000, 10000),
+// SOAK_EXISTING=1 (with SOAK_DATABASE_URL: the database already holds a school made by an
+// earlier run, admin / its password included; no demo school is made),
+// SOAK_RUST_LOG (the servers' log level, default warn).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -100,7 +110,7 @@ class Machine {
   start(args, env, logName) {
     this.starts += 1;
     const child = spawn(BIN, args, {
-      env: { ...process.env, RUST_LOG: "warn", ...env },
+      env: { ...process.env, RUST_LOG: process.env.SOAK_RUST_LOG ?? "warn", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const file = path.join(WORK, logName);
@@ -232,9 +242,43 @@ const openFiles = (pid) => {
 
 // ---------------------------------------------------------------- requests
 
-const stats = { requests: 0, failures: [], kinds: new Map(), away: 0, queued: 0, dropped: 0, visits: 0, slow: 0, slowSigning: 0, slowKinds: new Map(), slowest: null };
-/** An answer that takes longer than this is counted as slow (reported, not judged). */
+const stats = { requests: 0, failures: [], kinds: new Map(), away: 0, queued: 0, dropped: 0, visits: 0, slow: 0, slowSigning: 0, slowKinds: new Map(), slowest: null, signIns: [], late: { signing: [], screen: [], document: [] }, stood: 0 };
+/** An answer that takes longer than this is counted as slow. */
 const SLOW = 2000;
+/**
+ * The longest an answer may take while every machine involved is up, by what was asked
+ * for. Signing in and out, and every screen: people are waiting. A typeset document (a
+ * voucher PDF) is work of seconds by its nature. The two long jobs are not judged: a
+ * backup is answered when its file is written, and it and "Export everything" wait for
+ * each other.
+ */
+const LIMIT = {
+  signing: Number(process.env.SOAK_SIGNIN_LIMIT_MS ?? 2000),
+  screen: Number(process.env.SOAK_SCREEN_LIMIT_MS ?? 2000),
+  document: Number(process.env.SOAK_DOCUMENT_LIMIT_MS ?? 10_000),
+  "long job": Infinity,
+};
+const kindOf = (what) =>
+  what.startsWith("POST /auth/log") ? "signing" : what === "POST /backup/run" || what === "GET /export/everything" ? "long job" : what.endsWith("/pdf") ? "document" : "screen";
+/** Answers slower than this are written to slow.csv with what the long jobs were doing. */
+const NOTED = 500;
+/** The long jobs going on: "backup" and "export" while asked for, "check" until the backup's check is in. */
+const doing = new Set();
+/**
+ * When this script itself stood still (its machine was paused, or had no processor to
+ * give it): a timer that should come round every 100 ms came over half a second late.
+ * What was measured across such a moment says nothing about the server.
+ */
+const stoodStill = [];
+{
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    if (now - last > 600) stoodStill.push([last, now]);
+    last = now;
+  }, 100).unref();
+}
+const stoodStillBetween = (from, to) => stoodStill.some(([a, b]) => a < to && b > from);
 let running = true;
 
 /** One request. Returns the parsed answer, or null when the machine it went to was away. */
@@ -255,14 +299,21 @@ async function call(base, machines, pathname, { method = "GET", body, token, raw
     });
     const bytes = Buffer.from(await res.arrayBuffer());
     // How long people waited, while every machine involved was up (a restart is not a wait).
-    const took = Date.now() - started;
-    if (machines.every((m) => m.wasSteady(started))) {
+    const ended = Date.now();
+    const took = ended - started;
+    if (took > NOTED && stoodStillBetween(started, ended)) stats.stood += 1;
+    else if (machines.every((m) => m.wasSteady(started))) {
       const what = `${method} ${pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "{id}").replace(/\?.*/, "")}`;
+      const kind = kindOf(what);
+      const during = doing.size ? [...doing].join("+") : "-";
+      if (what === "POST /auth/login") stats.signIns.push(took);
       if (took > SLOW) {
         stats.slow += 1;
-        if (pathname.startsWith("/auth/log")) stats.slowSigning += 1;
+        if (kind === "signing") stats.slowSigning += 1;
         stats.slowKinds.set(what, (stats.slowKinds.get(what) ?? 0) + 1);
       }
+      if (took > LIMIT[kind]) stats.late[kind].push({ took, what, at: new Date(started).toISOString(), during, via: machines.map((m) => m.name).join("+") });
+      if (took > NOTED) note(path.join(WORK, "slow.csv"), `${new Date(started).toISOString()},${took},${what},${machines.map((m) => m.name).join("+")},${during}\n`);
       if (took > (stats.slowest?.took ?? 0)) stats.slowest = { took, what, at: new Date(started).toISOString() };
     }
     if (res.ok) {
@@ -383,12 +434,42 @@ async function housekeeping(adminToken) {
     if (!running || !server.up) continue;
     const token = await adminToken();
     if (!token) continue;
+    let asked = Date.now();
+    doing.add("backup");
     const run = await call(SCHOOL, [server], "/backup/run", { method: "POST", token, body: {} });
+    doing.delete("backup");
     if (run) housekept.backups += 1;
+    log(`housekeeping: backup ${run ? "written" : "not made"} after ${((Date.now() - asked) / 1000).toFixed(1)} s`);
+    asked = Date.now();
+    doing.add("export");
     const book = await call(SCHOOL, [server], "/export/everything", { token, raw: true });
+    doing.delete("export");
     if (book) housekept.exports += 1;
+    log(`housekeeping: "Export everything" ${book ? `downloaded (${(book.length / 1_048_576).toFixed(1)} MB)` : "not downloaded"} after ${((Date.now() - asked) / 1000).toFixed(1)} s`);
+    // The backup's check follows on its own, and so does the watch kept on it here.
+    if (run) followCheck(token);
   }
 }
+/**
+ * Until the check of the backup just written is in, slow answers are marked as having
+ * come during a check. Not waited for by the housekeeping: a check may take longer than
+ * the time to the next backup, and then the next backup waits for it, not for this.
+ */
+async function followCheck(token) {
+  const written = Date.now();
+  followed += 1;
+  doing.add("check");
+  let result = null;
+  while (running && server.up && result === null && Date.now() - written < 15 * 60_000) {
+    await sleep(2000);
+    result = (await call(SCHOOL, [server], "/backup/status", { token }))?.check ?? null;
+  }
+  followed -= 1;
+  if (followed === 0) doing.delete("check");
+  if (result) housekept.checks[result] = (housekept.checks[result] ?? 0) + 1;
+  log(`housekeeping: the backup's check ${result ? `said "${result}" ${((Date.now() - written) / 1000).toFixed(0)} s after the file was written` : "was not seen to finish"}`);
+}
+let followed = 0;
 const housekept = { backups: 0, exports: 0, checks: {} };
 
 // ---------------------------------------------------------------- watching
@@ -486,14 +567,17 @@ function restingLevels(rows, key) {
 
 async function main() {
   writeFileSync(csv, "time,uptime,server_pss_kb,server_open_files,db_processes,db_pss_kb,requests,failures,server_allocator_heaps\n");
+  writeFileSync(path.join(WORK, "slow.csv"), "asked_at,took_ms,request,machines,housekeeping\n");
   log(`long-run test: ${MINUTES} minutes, ${USERS} people at a time, ${OUTSIDE_DB ? "an outside database" : "the bundled database"}`);
   await startServer();
-  const setup = await fetch(`${SCHOOL}/api/v1/setup/demo`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ admin_username: "admin", admin_password: PASSWORD, backup_password: "soak-backup-password-1", size: "small" }),
-  });
-  if (!setup.ok) throw new Error(`demo school: ${setup.status} ${await setup.text()}`);
+  if (!process.env.SOAK_EXISTING) {
+    const setup = await fetch(`${SCHOOL}/api/v1/setup/demo`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ admin_username: "admin", admin_password: PASSWORD, backup_password: "soak-backup-password-1", size: "small" }),
+    });
+    if (!setup.ok) throw new Error(`demo school: ${setup.status} ${await setup.text()}`);
+  }
   const adminToken = async () => (await call(SCHOOL, [server], "/auth/login", { method: "POST", body: { username: "admin", password: PASSWORD } }))?.token;
   const token = await adminToken();
   scene.logins.push({ username: "admin", password: PASSWORD });
@@ -583,8 +667,30 @@ async function main() {
   lines.push(`- ${stats.visits} visits, ${stats.requests} requests. ${stats.away} were sent to a machine that was switched off at that moment, ${stats.dropped} were closed by the person half-way, ${stats.queued} changes were kept by a client and sent later.`);
   lines.push(`- Client PCs were switched off and on ${proxies.reduce((n, m) => n + m.starts - 1, 0)} times. The school server was restarted ${stops.length - 1} times${stops.some((s) => s.signal === "SIGKILL") ? " (one power cut)" : ""}.`);
   lines.push(`- Backups made and checked: ${housekept.backups}; "Export everything" downloaded: ${housekept.exports}. Last backup check: ${status?.check ?? "none"}.`);
-  lines.push(`- Answers that took over ${SLOW / 1000} s while every machine involved was up: ${stats.slow}, signing in or out among them: ${stats.slowSigning}. Slowest: ${stats.slowest ? `${(stats.slowest.took / 1000).toFixed(1)} s (${stats.slowest.what} at ${stats.slowest.at})` : "none"}. (Reported, not judged: a backup is answered when its file is written, and it and "Export everything" wait for each other.)`);
+  lines.push(`- Backup checks seen to finish: ${Object.entries(housekept.checks).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}.`);
+  lines.push("", "## Waiting", "");
+  const seconds = (ms) => `${(ms / 1000).toFixed(ms < 995 ? 2 : 1)} s`;
+  const signIns = [...stats.signIns].sort((a, b) => a - b);
+  const at = (share) => signIns[Math.min(signIns.length - 1, Math.floor(signIns.length * share))];
+  lines.push(`- Signing in, ${signIns.length} times while every machine involved was up: ${signIns.length ? `half within ${seconds(at(0.5))}, 99 in 100 within ${seconds(at(0.99))}, the slowest ${seconds(signIns.at(-1))}; over 1 s: ${signIns.filter((t) => t > 1000).length}` : "none"}.`);
+  lines.push(`- Answers that took over ${SLOW / 1000} s while every machine involved was up: ${stats.slow}, signing in or out among them: ${stats.slowSigning}. Slowest: ${stats.slowest ? `${(stats.slowest.took / 1000).toFixed(1)} s (${stats.slowest.what} at ${stats.slowest.at})` : "none"}.`);
   for (const [kind, n] of [...stats.slowKinds].sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${n} × ${kind}`);
+  if (stats.stood) lines.push(`- Not counted: ${stats.stood} answers measured across a moment when this test itself stood still (${stoodStill.length} such moments, the longest ${seconds(Math.max(...stoodStill.map(([a, b]) => b - a)))}).`);
+  lines.push(`- Judged: a sign-in or sign-out may take ${seconds(LIMIT.signing)}, a screen ${seconds(LIMIT.screen)}, a typeset document (a voucher PDF) ${seconds(LIMIT.document)}. Not judged: a backup (answered when its file is written) and "Export everything", which wait for each other.`);
+  for (const [kind, label] of [
+    ["signing", "sign-ins or sign-outs"],
+    ["screen", "screens"],
+    ["document", "documents"],
+  ]) {
+    const late = stats.late[kind].sort((a, b) => b.took - a.took);
+    lines.push(`- **${label[0].toUpperCase()}${label.slice(1)} over ${seconds(LIMIT[kind])}: ${late.length}**`);
+    for (const l of late.slice(0, 12)) lines.push(`  - ${seconds(l.took)} ${l.what} at ${l.at} via ${l.via}; long jobs going on: ${l.during}`);
+    if (late.length) {
+      const during = new Map();
+      for (const l of late) during.set(l.during, (during.get(l.during) ?? 0) + 1);
+      problems.push(`${late.length} ${label} took over ${seconds(LIMIT[kind])} (the slowest ${seconds(late[0].took)}: ${late[0].what}; long jobs going on at the time: ${[...during].map(([d, n]) => `${d === "-" ? "none" : d} ${n}×`).join(", ")})`);
+    }
+  }
   lines.push("");
   lines.push(`**Requests that failed while every machine involved was up: ${stats.failures.length}**`);
   if (stats.failures.length) problems.push(`${stats.failures.length} requests failed`);

@@ -444,6 +444,237 @@ pub async fn restore_paced<R: std::io::Read + Send, B: Between>(
     Ok(RestoreReport { tables, rows })
 }
 
+// ---- the check of a backup: a test restore that writes nothing ---------------------------
+
+/// How much of a table that no table refers to a test restore holds at a time; after that
+/// much it is counted and let go.
+const HELD_AT_A_TIME: usize = SEGMENT;
+
+struct ForeignKey {
+    child: String,
+    parent: String,
+    columns: Vec<String>,
+    referenced: Vec<String>,
+    match_full: bool,
+}
+
+/// A foreign key as the catalogue gives it: child, parent, columns, referenced columns,
+/// whether it is `MATCH FULL`.
+type KeyRow = (String, String, Vec<String>, Vec<String>, bool);
+
+/// Every foreign key between the school's tables, with its columns in order.
+async fn foreign_keys(conn: &mut PgConnection) -> DbResult<Vec<ForeignKey>> {
+    let rows: Vec<KeyRow> = sqlx::query_as(
+        "SELECT child.relname::text, parent.relname::text,
+                ARRAY(SELECT a.attname::text
+                      FROM unnest(fk.conkey) WITH ORDINALITY k(n, i)
+                      JOIN pg_attribute a ON a.attrelid = fk.conrelid AND a.attnum = k.n
+                      ORDER BY k.i),
+                ARRAY(SELECT a.attname::text
+                      FROM unnest(fk.confkey) WITH ORDINALITY k(n, i)
+                      JOIN pg_attribute a ON a.attrelid = fk.confrelid AND a.attnum = k.n
+                      ORDER BY k.i),
+                fk.confmatchtype = 'f'
+         FROM pg_constraint fk
+         JOIN pg_class child ON child.oid = fk.conrelid
+         JOIN pg_class parent ON parent.oid = fk.confrelid
+         JOIN pg_namespace ns ON ns.oid = child.relnamespace
+         JOIN pg_namespace pns ON pns.oid = parent.relnamespace
+         WHERE fk.contype = 'f' AND ns.nspname = 'public' AND pns.nspname = 'public'
+         ORDER BY child.relname, fk.conname",
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(child, parent, columns, referenced, match_full)| ForeignKey {
+                child,
+                parent,
+                columns,
+                referenced,
+                match_full,
+            },
+        )
+        .collect())
+}
+
+/// Try a dump out without changing anything: load it into temporary copies of the
+/// school's tables and say how many rows of each table arrived.
+///
+/// This is the check of a backup (ADR 0016). What it proves: the dump is whole, every
+/// table and column in it is one this version knows, and every row loads under the rules
+/// of the school's own tables (types, `NOT NULL`, `CHECK`, primary and unique keys,
+/// foreign keys).
+///
+/// **It costs the disk next to nothing**, which is the point of it. A temporary table
+/// belongs to this connection alone: PostgreSQL keeps it out of the write-ahead log, out
+/// of the memory the school's own tables share and out of every checkpoint, and never
+/// waits for the disk on its behalf. (A test restore into a database of its own, as
+/// before, wrote the whole school to the disk a second time, log and all, and every
+/// sign-in and every save waited in the same queue.) A table that no other table refers
+/// to is counted and emptied again every few megabytes, so however long the audit log
+/// is, it is never held whole.
+///
+/// **It cannot touch the school's records.** Every statement that writes names its table
+/// as `pg_temp.<table>`, which PostgreSQL resolves to this connection's temporary tables
+/// and to nothing else; where such a table does not exist the statement fails.
+///
+/// The locks: making the copies takes a reading lock on each of the school's tables for
+/// as long as that takes (well under a second, one transaction). The loading, which may
+/// be long and rests in between (`between`), holds no lock on any of them.
+///
+/// Call it on a connection of its own. The temporary tables are removed at the end,
+/// whatever happened, and are gone in any case when the connection closes.
+///
+/// Not proven, by design: that a primary key of a table nothing refers to is unique
+/// across the whole table (it is checked within each few megabytes), and the steps of a
+/// real restore that are not about the backup (emptying the tables, the triggers).
+pub async fn test_restore<R: std::io::Read + Send, B: Between>(
+    conn: &mut PgConnection,
+    mut reader: R,
+    between: &mut B,
+) -> DbResult<TableCounts> {
+    let found = load_into_copies(&mut *conn, &mut reader, between).await;
+    // Whatever was left open is closed first, then the copies go.
+    let _ = sqlx::raw_sql("ROLLBACK; DISCARD TEMP")
+        .execute(&mut *conn)
+        .await;
+    found
+}
+
+async fn load_into_copies<R: std::io::Read + Send, B: Between>(
+    conn: &mut PgConnection,
+    reader: &mut R,
+    between: &mut B,
+) -> DbResult<TableCounts> {
+    let mut magic = [0u8; 7];
+    if reader.read_exact(&mut magic).is_err() || magic != MAGIC {
+        return Err(not_a_dump());
+    }
+    let tables = table_order(&mut *conn).await?;
+    let keys = foreign_keys(&mut *conn).await?;
+    let referenced: HashSet<&str> = keys.iter().map(|k| k.parent.as_str()).collect();
+
+    // The copies: every column, default, check, key and index of the school's table.
+    // Foreign keys are not copied by LIKE; they are made again between the copies.
+    let mut making = conn.begin().await?;
+    for table in &tables {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TEMPORARY TABLE pg_temp.{t} (LIKE public.{t} INCLUDING ALL)",
+            t = ident(table)
+        )))
+        .execute(&mut *making)
+        .await?;
+    }
+    for key in &keys {
+        if !tables.contains(&key.child) || !tables.contains(&key.parent) {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE pg_temp.{} ADD FOREIGN KEY ({}) REFERENCES pg_temp.{} ({}){}",
+            ident(&key.child),
+            quoted(&key.columns),
+            ident(&key.parent),
+            quoted(&key.referenced),
+            if key.match_full { " MATCH FULL" } else { "" }
+        )))
+        .execute(&mut *making)
+        .await?;
+    }
+    // Committed, so that the reading locks on the school's tables are given back before
+    // the long part begins.
+    making.commit().await?;
+    between.piece_done().await;
+
+    let mut found: TableCounts = tables.iter().map(|t| (t.clone(), 0)).collect();
+    let mut loading = conn.begin().await?;
+    let tx: &mut PgConnection = &mut loading;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut records = 0u64;
+    let mut next = read_head(reader, records)?;
+    while let Some(head) = next.take() {
+        records += 1;
+        if !tables.contains(&head.table) {
+            return Err(DbError::Conflict(format!(
+                "the backup contains a table this version does not know: {}",
+                head.table
+            )));
+        }
+        if columns(&mut *tx, &head.table).await? != head.cols {
+            return Err(DbError::Conflict(format!(
+                "the columns of {} differ from this version",
+                head.table
+            )));
+        }
+        // Rows that other rows refer to stay until the end. The rest are counted and let
+        // go, a few megabytes at a time.
+        let kept = referenced.contains(head.table.as_str());
+        let copy = format!(
+            "COPY pg_temp.{} ({}) FROM STDIN",
+            ident(&head.table),
+            quoted(&head.cols)
+        );
+        let let_go = format!("TRUNCATE pg_temp.{}", ident(&head.table));
+        let mut rows = 0u64;
+        let mut held = 0usize;
+        let mut sink = tx.copy_in_raw(&copy).await?;
+        let mut left = head.len;
+        loop {
+            while left > 0 {
+                let take = left.min(buf.len() as u64) as usize;
+                if reader.read_exact(&mut buf[..take]).is_err() {
+                    sink.abort("the backup ends in the middle of a table")
+                        .await?;
+                    return Err(not_a_dump());
+                }
+                left -= take as u64;
+                let mut piece = &buf[..take];
+                if !kept && held >= HELD_AT_A_TIME {
+                    // COPY's text format writes a line break inside a value as `\n`: a
+                    // real line break is always the end of a row, wherever it is found.
+                    if let Some(end) = piece.iter().rposition(|b| *b == b'\n') {
+                        sink.send(&piece[..=end]).await?;
+                        rows += sink.finish().await?;
+                        sqlx::query(sqlx::AssertSqlSafe(let_go.clone()))
+                            .execute(&mut *tx)
+                            .await?;
+                        sink = tx.copy_in_raw(&copy).await?;
+                        piece = &piece[end + 1..];
+                        held = 0;
+                    }
+                }
+                sink.send(piece).await?;
+                held += piece.len();
+                between.piece_done().await;
+            }
+            match read_head(reader, records) {
+                Ok(Some(more)) if more.table == head.table && more.cols == head.cols => {
+                    records += 1;
+                    left = more.len;
+                }
+                Ok(other) => {
+                    next = other;
+                    break;
+                }
+                Err(e) => {
+                    sink.abort("the backup is damaged").await?;
+                    return Err(e);
+                }
+            }
+        }
+        rows += sink.finish().await?;
+        if !kept {
+            sqlx::query(sqlx::AssertSqlSafe(let_go))
+                .execute(&mut *tx)
+                .await?;
+        }
+        *found.entry(head.table.clone()).or_default() += rows as i64;
+    }
+    loading.rollback().await?;
+    Ok(found)
+}
+
 // ---- run history --------------------------------------------------------------------------
 
 pub async fn start_run(

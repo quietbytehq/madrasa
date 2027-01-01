@@ -323,14 +323,23 @@ Sessions are part of the data, so everyone logs in again after a restore.
 - Scheduled backups run in the server (and the desktop shell) once a day at the configured time
   when none succeeded that day; a failed attempt is retried after an hour. Older files beyond
   `keep` are removed from the folder after each new backup.
-- **Every backup is checked after it is written** (ADR 0010): the file is read back and
-  compared (SHA-256) with what was written, then its records are restored into a temporary
-  database (`<database>_check_<id>`), the rows of every table are compared with the counts of
-  the dump's snapshot, and the temporary database is dropped, as is any left by a check that
-  was cut short. A scheduled backup counts as done after its check; "Back up now" answers
-  when the file is written and the check follows. Where the database account may not create
-  a database the test restore is `skipped` and said so. Not proven by the check: that the
-  backup password opens the file (only a restore proves that).
+- **Every backup is checked after it is written** (ADR 0010, ADR 0016): the file is read
+  back and compared (SHA-256) with what was written, then its records are loaded into
+  temporary copies of the school's tables (PostgreSQL temporary tables on a connection of
+  the check's own, with every column, default, check, key, index and foreign key of the
+  real ones), and the rows of every table are compared with the counts of the dump's
+  snapshot. The copies go with the connection. The check changes nothing in the school's
+  records (every statement that writes names `pg_temp.<table>`) and leaves the disk to
+  the people at the screens: none of the records go through the write-ahead log, nothing
+  is synced, no checkpoint is forced, and a table that no other table refers to
+  (the audit log, sessions) is counted and emptied every 4 MB. A scheduled backup counts as
+  done after its check; "Back up now" answers when the file is written and the check
+  follows. Where the database account may not make temporary tables the test restore is
+  `skipped` and said so. A database that a check of 0.6.2 or earlier left behind
+  (`<database>_check_<id>`) is removed by the next check. Not proven by the check: that the
+  backup password opens the file (only a restore proves that); that the primary key of a
+  table nothing refers to is unique across the whole table (it is checked within each
+  4 MB).
 - The dashboard shows the last backup; it is a warning when none succeeded in the last 48 hours.
 - **A failed backup, or one that failed its check, is an alert**: a red notice on the
   dashboard and the Backup page for everyone who sees the dashboard, with the reason, the
@@ -2742,8 +2751,9 @@ Everything overwritten is shown in the connection panel until the user clears it
   - The check of a backup is the least urgent. One at a time; after every megabyte it
     restores and after each stage it lets a waiting backup or export go first and rests
     as long as that piece took (2 s at most), so it uses the database half of the time at
-    most; its session in the temporary database runs with `synchronous_commit = off` and
-    no parallel workers. A backup overtaken by a newer one before its check began is
+    most; its connection runs with `synchronous_commit = off`, no parallel workers and
+    32 MB of memory for its temporary tables, and holds no lock on the school's tables
+    while it loads (ADR 0016). A backup overtaken by a newer one before its check began is
     recorded `skipped` with the reason, and the newest is checked.
   - These three jobs compute on threads of their own at low priority (`madrasa-backup`,
     `madrasa-check`, `madrasa-export`; nice 10 on Linux, below normal on Windows), never
@@ -2779,7 +2789,7 @@ Everything overwritten is shown in the connection panel until the user clears it
 | Script | What it does | What it must show |
 | --- | --- | --- |
 | `scripts/load-test.sh` | A school of 5,040 students with three years of fees, attendance and marks (`scripts/load/seed.sql`), a release build, the real front end in a browser. | Each of the 23 main screens opens in under 1 s; vouchers for the whole school in under 60 s; a backup in under 2 min and its check passes; after 300 payments the day's lists open in under 1 s. Also reported: export time and size, memory at the peak. |
-| `scripts/soak-test.sh [minutes]` | A server with the bundled PostgreSQL used through the API by six people at a time, half through two client proxies that are switched off and on (half the time killed); abandoned downloads; a backup with its check and an export every quarter of an hour; three restarts of the server, one a power cut. Default 8 hours. | No request fails while every machine it went through was up; server memory and database processes do not grow, and the server has no more files open at rest at the end than at the start (judged from 30 minutes up); no database process is left after a stop; one database server after a power cut and restart; no change left waiting in a client. |
+| `scripts/soak-test.sh [minutes]` | A server with the bundled PostgreSQL used through the API by six people at a time, half through two client proxies that are switched off and on (half the time killed); abandoned downloads; a backup with its check and an export every quarter of an hour; three restarts of the server, one a power cut. Default 8 hours. | No request fails while every machine it went through was up; nobody waits: while every machine involved is up no sign-in or sign-out and no screen takes over 2 s and no typeset document (a voucher PDF) over 10 s, whatever long job is running (the backup and "Export everything" themselves are not judged); server memory and database processes do not grow, and the server has no more files open at rest at the end than at the start (judged from 30 minutes up); no database process is left after a stop; one database server after a power cut and restart; no change left waiting in a client. |
 | `scripts/upgrade-test.sh` | The 0.4.1 server (built from its tag) sets up the demo school and a person's work is added; this build then starts on the same database and data folder. | Every row of every table of the old database is still there with the same values (new columns and tables are fine; sign-ins end by design); the work reads back the same through the new API; the administrator's password signs in; a 0.4.1 backup is refused in words and changes nothing. |
 
 CI runs the upgrade test and six minutes of the long-run test on every push (job
@@ -2795,7 +2805,20 @@ The long-run test's settings: `SOAK_RESTARTS` (restarts of the server, default 3
 `SOAK_MEMORY_MB_PER_HOUR` (fail when the server's memory, after the first fifth of the
 longest stretch between restarts, rises faster than this; the rise is the median of the
 slopes between all pairs of samples; judged only over 15 minutes or more), `SOAK_MAX_ALLOCATOR_HEAPS` (fail when the server's allocator has made more heaps
-than this, counted from `/proc`), `SOAK_PORT_BASE`, `SOAK_DATABASE_URL`, `SOAK_USERS`.
+than this, counted from `/proc`), `SOAK_SIGNIN_LIMIT_MS`, `SOAK_SCREEN_LIMIT_MS`,
+`SOAK_DOCUMENT_LIMIT_MS` (the longest a sign-in or sign-out, a screen and a typeset document
+may take: 2000, 2000 and 10000), `SOAK_EXISTING=1` (with `SOAK_DATABASE_URL`: use the
+school an earlier run left in that database, so a school that has been in use for a day
+can be tested again and again), `SOAK_RUST_LOG`, `SOAK_PORT_BASE`, `SOAK_DATABASE_URL`,
+`SOAK_USERS`.
+
+How waiting is judged: every answer is timed by the test; one that comes while a machine
+it went through is starting or stopping is left out, as is one measured across a moment
+when the test itself stood still (a timer of its own came more than half a second late).
+Every answer slower than half a second is written to `slow.csv` with the long jobs going on
+at that moment (`backup`, `export`, `check`), and `results.md` lists the slowest of those
+that broke a limit. The sign-ins are also summed up (half within, 99 in 100 within, the
+slowest, how many over 1 s); the aim is under 1 s, the limit that fails a run is 2 s.
 
 ## 20. In-app updates (ADR 0015)
 

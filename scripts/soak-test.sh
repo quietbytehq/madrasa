@@ -13,7 +13,8 @@
 #
 # SOAK_BIN       a madrasa-server already built (else it is built here)
 # SOAK_PROFILE   release (default) or dev
-# SOAK_WORK      where the logs, samples.csv and results.md go (else a temporary folder)
+# SOAK_WORK      where the logs, samples.csv, slow.csv and results.md go (else a temporary
+#                folder)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD

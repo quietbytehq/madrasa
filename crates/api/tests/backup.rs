@@ -514,9 +514,35 @@ async fn checked(app: &App, admin: &str) -> Value {
     panic!("the backup was never checked");
 }
 
-async fn scratch_databases(app: &App) -> i64 {
+/// What a check may leave behind, and must not: its connection (with the temporary tables
+/// that live and die with it), and, until 0.6.2, a database of its own.
+async fn left_by_a_check(app: &App) -> i64 {
+    let mut left = 0;
+    // A connection that has just been closed is gone from PostgreSQL's list a moment
+    // later, not at once: it is given that moment.
+    for _ in 0..100 {
+        let (databases, connections): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pg_database WHERE datname LIKE left(current_database(), 40) || '\\_check\\_%'),
+                    (SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND application_name = 'madrasa backup check')",
+        )
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap();
+        left = databases + connections;
+        if connections == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    left
+}
+
+/// The school's own tables and indexes: a check makes none and removes none.
+async fn relations(app: &App) -> i64 {
     sqlx::query_scalar(
-        "SELECT count(*) FROM pg_database WHERE datname LIKE current_database() || '\\_check\\_%'",
+        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'",
     )
     .fetch_one(&app.state.pool)
     .await
@@ -524,9 +550,23 @@ async fn scratch_databases(app: &App) -> i64 {
 }
 
 #[tokio::test]
-async fn a_backup_is_checked_by_restoring_it_into_a_temporary_database() {
+async fn a_backup_is_checked_by_restoring_it_into_a_temporary_copy() {
     let app = app!();
     let (admin, school_id, ids) = app.seed().await;
+    let relations_before = relations(&app).await;
+    // A database that a check of 0.6.2 or earlier left behind when it was cut short, named
+    // as those were: the first 40 characters of the school's database, `_check_`, an id.
+    let home: String = sqlx::query_scalar("SELECT left(current_database(), 40)::text")
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{home}_check_0123456789abcdef\""
+    )))
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(left_by_a_check(&app).await, 1);
     let dir = temp_dir("check");
     app.put("/backup/settings", &admin, json!({ "enabled": false, "time": "02:00", "directory": dir.display().to_string(), "keep": 5 })).await;
     app.student(&admin, "Ali", &ids["s1"]).await;
@@ -539,15 +579,17 @@ async fn a_backup_is_checked_by_restoring_it_into_a_temporary_database() {
     assert_eq!(status["check"], "verified", "{status}");
     let message = status["check_message"].as_str().unwrap();
     assert!(
-        message.starts_with("Restored into a temporary database and counted: all "),
+        message.starts_with("Restored into a temporary copy and counted: all "),
         "{message}"
     );
     assert!(status["last_error"].is_null() && status["last_failed_at"].is_null());
     let (_, runs) = app.get("/backup/runs", &admin).await;
     assert_eq!(runs[0]["verify_status"], "verified");
     assert!(!runs[0]["verified_at"].is_null());
-    // The temporary database is gone, and the school's own records are untouched.
-    assert_eq!(scratch_databases(&app).await, 0);
+    // Nothing is left of the check (nor of the old one's database), and the school's own
+    // records and tables are untouched.
+    assert_eq!(left_by_a_check(&app).await, 0);
+    assert_eq!(relations(&app).await, relations_before);
     let (_, list) = app.get("/students", &admin).await;
     assert_eq!(list["total"], 2);
     let (_, dash) = app.get("/dashboard", &admin).await;
@@ -563,7 +605,8 @@ async fn a_backup_is_checked_by_restoring_it_into_a_temporary_database() {
         (run.status.as_str(), run.verify_status.as_deref()),
         ("ok", Some("verified"))
     );
-    assert_eq!(scratch_databases(&app).await, 0);
+    assert_eq!(left_by_a_check(&app).await, 0);
+    assert_eq!(relations(&app).await, relations_before);
     std::fs::remove_dir_all(&dir).ok();
     app.finish().await;
 }
@@ -626,9 +669,14 @@ async fn a_backup_that_cannot_be_restored_whole_fails_its_check() {
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        scratch_databases(&app).await,
+        left_by_a_check(&app).await,
         0,
-        "every temporary database is removed, also after a failure"
+        "nothing is left of a check, also after a failure"
+    );
+    let (_, list) = app.get("/students", &admin).await;
+    assert_eq!(
+        list["total"], 1,
+        "a failed check changed the school's records"
     );
 
     // The file on the disk is not what was written.

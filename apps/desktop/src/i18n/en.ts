@@ -3054,9 +3054,9 @@ export const en = {
   "backup.runs.check.failed": "Check failed",
   "backup.runs.check.skipped": "File checked only",
   "backup.check.pending":
-    "Checking the backup: it is being restored into a temporary database and counted…",
+    "Checking the backup: it is being restored into a temporary copy and counted…",
   "backup.check.verified":
-    "Checked after writing: restored into a temporary database and every record counted.",
+    "Checked after writing: restored into a temporary copy and every record counted.",
   "backup.check.skipped":
     "The file was read back intact. A test restore was not possible on this database.",
 } as const;

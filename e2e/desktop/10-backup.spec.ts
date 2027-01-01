@@ -4,7 +4,7 @@ import path from "node:path";
 import { call, tokenFor } from "../support/api";
 import { openDesktop } from "../support/desktop";
 
-// Pilot stage 4: every backup is checked by restoring it into a temporary database, and a
+// Pilot stage 4: every backup is checked by restoring it into a temporary copy, and a
 // backup that fails is said in red where everyone sees it.
 const WORK = process.env.E2E_WORK ?? "/tmp";
 
@@ -30,7 +30,7 @@ test.describe("Backup", () => {
     // The check follows on its own; the page asks until it is in.
     const line = page.getByTestId("backup-check");
     await expect(line).toHaveText(
-      "Checked after writing: restored into a temporary database and every record counted.",
+      "Checked after writing: restored into a temporary copy and every record counted.",
       { timeout: 90_000 },
     );
     await expect(line).toHaveAttribute("title", /all \d+ records are there/);

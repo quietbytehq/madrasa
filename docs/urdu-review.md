@@ -129,7 +129,7 @@ Three are settled (above); the rest are open.
 | import / export | درآمد / برآمد | Literal. "ایکسل سے لانا" may be plainer. |
 | dry run ("what will happen") | آزمائشی جائزہ | Made up for this. |
 | Data health | ڈیٹا کی جانچ | The English idiom was avoided; "جانچ" is also used for the backup check and for "check" in general (26 strings). Too many meanings for one word? |
-| temporary database | عارضی ڈیٹا بیس | |
+| temporary copy (what a backup is test-restored into) | عارضی نقل | Was "temporary database / عارضی ڈیٹا بیس" until 0.6.2; since 0.7.0 the check uses temporary tables, said as "a temporary copy". |
 | school network / head office (Nexus) | اسکول نیٹ ورک / ہیڈ آفس | Settled 2026-11-27: ہیڈ آفس stays. |
 | the person who looks after Madrasa | مدرسہ سنبھالنے والا | Invented for the new error message. |
 | filter | فلٹر | Loan word. |

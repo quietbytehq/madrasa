@@ -150,14 +150,13 @@ describe("BackupPage", () => {
       .mockResolvedValue({
         ...status,
         check: "verified",
-        check_message:
-          "Restored into a temporary database and counted: all 5120 records are there.",
+        check_message: "Restored into a temporary copy and counted: all 5120 records are there.",
       });
     render();
     expect(await screen.findByTestId("backup-check")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back up now" }));
     expect(await screen.findByTestId("backup-checking")).toHaveTextContent(
-      "Checking the backup: it is being restored into a temporary database and counted…",
+      "Checking the backup: it is being restored into a temporary copy and counted…",
     );
     expect(screen.queryByTestId("backup-check")).not.toBeInTheDocument();
     const done = await screen.findByTestId("backup-check", {}, { timeout: 6000 });
@@ -171,7 +170,7 @@ describe("BackupPage", () => {
     vi.mocked(api.backupStatus).mockResolvedValue({
       ...status,
       check: "verified",
-      check_message: "Restored into a temporary database and counted: all 5120 records are there.",
+      check_message: "Restored into a temporary copy and counted: all 5120 records are there.",
     });
     const run = {
       id: "r1",
@@ -184,7 +183,7 @@ describe("BackupPage", () => {
       file_size: 4096,
       error: null,
       verify_status: "verified" as const,
-      verify_message: "Restored into a temporary database and counted: all 5120 records are there.",
+      verify_message: "Restored into a temporary copy and counted: all 5120 records are there.",
       verified_at: "2026-10-30T02:00:09Z",
     };
     vi.mocked(api.backupRuns).mockResolvedValueOnce([
@@ -205,7 +204,7 @@ describe("BackupPage", () => {
     );
     expect(screen.getByText("Check failed")).toHaveAttribute("title", "students: 10 of 12");
     const line = await screen.findByTestId("backup-check");
-    expect(line).toHaveTextContent("Checked after writing: restored into a temporary database");
+    expect(line).toHaveTextContent("Checked after writing: restored into a temporary copy");
     expect(line).toHaveAttribute("title", expect.stringContaining("all 5120 records"));
     expect(screen.queryByTestId("backup-alert")).not.toBeInTheDocument();
     first.unmount();
@@ -214,7 +213,7 @@ describe("BackupPage", () => {
       ...status,
       check: "failed",
       check_message:
-        "Restored into a temporary database, but some records are missing (students: 10 of 12).",
+        "Restored into a temporary copy, but some records are missing (students: 10 of 12).",
     });
     render();
     const alert = within(await screen.findByTestId("backup-alert"));

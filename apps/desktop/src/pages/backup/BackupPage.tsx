@@ -56,7 +56,7 @@ export function BackupPage() {
     void runs.reload();
   };
   // After "Back up now" the file is there at once and its check follows on its own (a
-  // restore into a temporary database: seconds for a small school, a minute or two for a
+  // restore into a temporary copy: seconds for a small school, a minute or two for a
   // large one). Ask again until the result is in, for ten minutes at most.
   const [checkingSince, setCheckingSince] = useState<number | null>(null);
   const checkKnown = status.data ? status.data.check !== null : false;
