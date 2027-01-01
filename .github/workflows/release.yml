@@ -160,7 +160,7 @@ jobs:
           need=$(objdump -T target/release/madrasa-desktop | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
           echo "madrasa-desktop needs glibc $need"
           dpkg --compare-versions "$need" le 2.35
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         if: github.event_name == 'push'
         with:
           projectPath: apps/desktop
